@@ -49,7 +49,7 @@ class CapCutTtsClient {
     required String resourceId,
     String rate = '1.0',
     required File destFile,
-    int timeoutMs = 20000,
+    int timeoutMs = 30000,
     int maxRetries = 3,
   }) async {
     final cleanText = text.trim();

@@ -10,6 +10,7 @@ import 'data/repository/settings_repository.dart';
 import 'domain/font/custom_font_manager.dart';
 import 'domain/media/hongguo/hongguo_feed_warmup_service.dart';
 import 'domain/media/media_storage.dart';
+import 'domain/tts/voice_catalog_service.dart';
 import 'player/app_player_controller.dart';
 import 'player/global_player_manager.dart';
 import 'player/pip_manager.dart';
@@ -33,6 +34,8 @@ Future<void> _initializeAppServices() async {
   final settings = await SettingsRepository.getInstance();
   await AppThemeController.instance.loadFromSettings(settings);
   await CustomFontManager.loadAllSavedFonts(settings);
+  await VoiceCatalogService.instance.loadCachedVoices(settings);
+  unawaited(VoiceCatalogService.instance.refreshVoices(settings: settings));
 }
 
 void main() {

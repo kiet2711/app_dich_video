@@ -93,7 +93,7 @@ class VoicePreviewHelper {
           voiceType: voice.voiceType,
           resourceId: voice.resourceId,
           destFile: previewFile,
-          timeoutMs: 15000,
+          timeoutMs: 25000,
         );
       }
 

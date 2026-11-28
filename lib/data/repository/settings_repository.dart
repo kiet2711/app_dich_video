@@ -786,4 +786,15 @@ class SettingsRepository {
 
   int get uiAccentHistory => prefs.getInt('ui_accent_history') ?? 0xFF7C3AED;
   set uiAccentHistory(int v) => prefs.setInt('ui_accent_history', v);
+
+  // ===== CACHE DANH SÁCH GIỌNG ĐỌC CAPCUT TẢI ĐỘNG =====
+  String get cachedCapcutVoicesJson =>
+      prefs.getString('cached_capcut_voices_json') ?? '';
+  set cachedCapcutVoicesJson(String v) =>
+      prefs.setString('cached_capcut_voices_json', v);
+
+  int get cachedCapcutVoicesUpdatedAtMs =>
+      prefs.getInt('cached_capcut_voices_updated_at_ms') ?? 0;
+  set cachedCapcutVoicesUpdatedAtMs(int v) =>
+      prefs.setInt('cached_capcut_voices_updated_at_ms', v);
 }

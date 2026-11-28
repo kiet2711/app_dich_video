@@ -1725,90 +1725,139 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
     );
   }
 
+  Future<void> _openVoiceSelector({bool autofocusSearch = false}) async {
+    _previewHelper.stop();
+    final accent = AppThemePalette.of(context).accentFor(AppTabId.studio);
+    final picked = await VoiceSelectorSheet.show(
+      context,
+      currentVoiceType: _selectedVoice.voiceType,
+      accentColor: accent,
+      allowPreview: true,
+      initialPreviewText: _previewTextController.text,
+      title: 'Chọn Giọng Đọc (Tab Studio)',
+      autofocusSearch: autofocusSearch,
+    );
+    if (picked != null && mounted) {
+      setState(() => _selectedVoice = picked);
+      _settings?.selectedTtsVoice = picked.voiceType;
+      _linkExistingAudio();
+    }
+  }
+
   Widget _buildCard2VoiceSelector() {
     final palette = AppThemePalette.of(context);
     final accent = palette.accentFor(AppTabId.studio);
 
-    final voices = List<VoiceItem>.from(VoicePresets.vietnameseVoices);
-    final selectedIndex = voices.indexWhere(
-      (voice) => voice.voiceType == _selectedVoice.voiceType,
-    );
-    if (selectedIndex > 0) {
-      voices.insert(0, voices.removeAt(selectedIndex));
-    }
+    return ValueListenableBuilder<int>(
+      valueListenable: VoicePresets.voicesRevision,
+      builder: (context, _, _) {
+        final voices = List<VoiceItem>.from(VoicePresets.vietnameseVoices);
+        final selectedIndex = voices.indexWhere(
+          (voice) => voice.voiceType == _selectedVoice.voiceType,
+        );
+        if (selectedIndex > 0) {
+          voices.insert(0, voices.removeAt(selectedIndex));
+        }
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: palette.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: palette.border),
-        boxShadow: palette.cardShadows,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        return Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: palette.border),
+            boxShadow: palette.cardShadows,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                '2. Chọn Giọng Đọc CapCut',
-                style: TextStyle(
-                  color: palette.textPrimary,
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              InkWell(
-                onTap: () async {
-                  _previewHelper.stop();
-                  final picked = await VoiceSelectorSheet.show(
-                    context,
-                    currentVoiceType: _selectedVoice.voiceType,
-                    accentColor: accent,
-                    allowPreview: true,
-                    initialPreviewText: _previewTextController.text,
-                    title: 'Chọn Giọng Đọc (Tab Studio)',
-                  );
-                  if (picked != null) {
-                    setState(() => _selectedVoice = picked);
-                    _settings?.selectedTtsVoice = picked.voiceType;
-                    _linkExistingAudio();
-                  }
-                },
-                borderRadius: BorderRadius.circular(10),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: accent.withValues(alpha: 0.35),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '2. Chọn Giọng Đọc CapCut',
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.format_list_bulleted_rounded,
-                        size: 13,
-                        color: accent,
+                  const SizedBox(width: 8),
+                  InkWell(
+                    onTap: () => _openVoiceSelector(autofocusSearch: true),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
                       ),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Tất cả 21 giọng ↗',
-                        style: TextStyle(
-                          color: accent,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
+                      decoration: BoxDecoration(
+                        color: palette.surfaceAlt,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: palette.border),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.search_rounded,
+                            size: 14,
+                            color: accent,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Tìm',
+                            style: TextStyle(
+                              color: palette.textPrimary,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  InkWell(
+                    onTap: () => _openVoiceSelector(),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: accent.withValues(alpha: 0.35),
                         ),
                       ),
-                    ],
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.format_list_bulleted_rounded,
+                            size: 13,
+                            color: accent,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Tất cả ${voices.length} giọng ↗',
+                            style: TextStyle(
+                              color: accent,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
-            ],
-          ),
           const SizedBox(height: 10),
 
           // Ô nhập câu nghe thử giọng (100% tiếng Việt)
@@ -2092,6 +2141,8 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
           ),
         ],
       ),
+    );
+      },
     );
   }
 

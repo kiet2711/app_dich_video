@@ -80,7 +80,7 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
     s.hongguoCustomPrompt = _promptController.text.trim();
   }
 
-  Future<void> _pickVoice() async {
+  Future<void> _pickVoice({bool autofocusSearch = false}) async {
     HapticFeedback.selectionClick();
     final accent = AppThemePalette.of(context).accentFor(AppTabId.hongguo);
     final picked = await VoiceSelectorSheet.show(
@@ -88,6 +88,7 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
       currentVoiceType: _selectedVoice.voiceType,
       accentColor: accent,
       title: 'Chọn Giọng Đọc Hồng Quả',
+      autofocusSearch: autofocusSearch,
     );
 
     if (picked != null && mounted) {
@@ -469,14 +470,57 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                       const SizedBox(height: 16),
                     ],
 
-                    Text(
-                      'GIỌNG LỒNG TIẾNG AI (HỒNG QUẢ):',
-                      style: TextStyle(
-                        color: palette.textPrimary,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.4,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'GIỌNG LỒNG TIẾNG AI (HỒNG QUẢ):',
+                            style: TextStyle(
+                              color: palette.textPrimary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.4,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        InkWell(
+                          onTap: () => _pickVoice(autofocusSearch: true),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.surfaceAlt,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: palette.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.search_rounded,
+                                  size: 14,
+                                  color: readableAccent,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Tìm kiếm',
+                                  style: TextStyle(
+                                    color: palette.textPrimary,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 4),
                     Text(
