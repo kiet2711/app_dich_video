@@ -16,7 +16,29 @@ import 'hongguo_device_service.dart';
 import 'hongguo_playback_routes.dart';
 import 'hongguo_remote_video.dart';
 import 'hongguo_sixgod_signer.dart';
+import 'hongguo_v5_constants.dart';
 import 'hongguo_v5_signer.dart';
+
+/// Danh sách tập và metadata gốc lấy từ API `/reading/bookapi/directory/all_items/v/`.
+class HongguoSeriesDirectory {
+  final String seriesId;
+  final String title;
+  final String cover;
+  final String intro;
+  final List<String> tags;
+  final int totalEpisodes;
+  final List<({int index, String vid, String title})> episodes;
+
+  const HongguoSeriesDirectory({
+    required this.seriesId,
+    this.title = '',
+    this.cover = '',
+    this.intro = '',
+    this.tags = const <String>[],
+    this.totalEpisodes = 0,
+    this.episodes = const <({int index, String vid, String title})>[],
+  });
+}
 
 /// Thông tin nguồn phát video đã giải mã từ Hongguo Local Engine.
 class HongguoVideoInfo {
@@ -108,6 +130,8 @@ class HongguoLocalEngine {
 
   static const String v5PlayerPath = '/novel/player/multi_video_model/player/v1';
   static const String v3PlayerPath = '/novel/player/multi_video_model/v1/';
+  static const String directoryAllItemsPath =
+      '/reading/bookapi/directory/all_items/v/';
   static const String videoModelUrlTemplate =
       'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/'
       '?iid=3076883975280827&device_id=3076883975276731&ac=wifi&channel=update_64&aid=8662'
@@ -115,12 +139,21 @@ class HongguoLocalEngine {
       '&player_so_load=1&is_android_pad_screen=0';
 
   static const List<String> _apiHosts = <String>[
+    'api5-normal-hl.fqnovel.com',
+    'reading.snssdk.com',
+    'is.snssdk.com',
     'api5-normal-sinfonlinea.fqnovel.com',
     'api5-normal-sinfonlineb.fqnovel.com',
     'api5-normal-sinfonlinec.fqnovel.com',
     'api5-normal-lf.fqnovel.com',
     'api5-normal-lq.fqnovel.com',
     'api3-normal-lf.fqnovel.com',
+  ];
+
+  static const List<String> _v5Hosts = <String>[
+    'api5-normal-hl.fqnovel.com',
+    'reading.snssdk.com',
+    'api5-normal-sinfonlineb.fqnovel.com',
   ];
 
   // Bộ nhớ tạm thời lượng thực tế (ms) theo `vid` (tối đa 128 mục gần nhất).
@@ -477,7 +510,8 @@ class HongguoLocalEngine {
     );
 
     final orderedHosts = HongguoPlaybackRoutes.instance.orderUrls(
-      _apiHosts.map((h) => 'https://$h$v5PlayerPath').toList(growable: false),
+      _v5Hosts.map((h) => 'https://$h$v5PlayerPath').toList(growable: false),
+      byEndpoint: true,
     );
 
     for (final endpoint in orderedHosts) {
@@ -500,15 +534,19 @@ class HongguoLocalEngine {
         );
         final extracted = _extractVideoModelFromResponse(res.data, videoId);
         if (extracted != null) {
-          HongguoPlaybackRoutes.instance.markHealthy(endpoint);
+          HongguoPlaybackRoutes.instance.markHealthy(
+            endpoint,
+            byEndpoint: true,
+          );
           return extracted;
         }
         HongguoPlaybackRoutes.instance.markFailed(
           endpoint,
           cooldown: const Duration(minutes: 2),
+          byEndpoint: true,
         );
       } catch (e) {
-        HongguoPlaybackRoutes.instance.markFailed(endpoint);
+        HongguoPlaybackRoutes.instance.markFailed(endpoint, byEndpoint: true);
         debugPrint('[HongguoLocalEngine] v5 host ($endpoint) lỗi: $e');
       }
     }
@@ -538,15 +576,20 @@ class HongguoLocalEngine {
 
     final orderedHosts = HongguoPlaybackRoutes.instance.orderUrls(
       _apiHosts.map((h) => 'https://$h$v3PlayerPath').toList(growable: false),
+      byEndpoint: true,
     );
 
     for (final endpoint in orderedHosts) {
       try {
+        final baseUri = Uri.parse(endpoint).replace(
+          queryParameters: HongguoV5Constants.v3DeviceDefaults,
+        );
         final signed = HongguoSixgodSigner.signRequest(
-          url: endpoint,
+          url: baseUri.toString(),
           body: payload,
           deviceId: device.deviceId,
           installId: device.installId,
+          deviceToken: device.deviceToken,
           includeHelios: true,
         );
         final res = await _dio.post<dynamic>(
@@ -555,6 +598,7 @@ class HongguoLocalEngine {
           options: Options(
             headers: <String, dynamic>{
               ...signed.headers,
+              'Accept-Encoding': 'gzip',
               if (device.cookieHeader.isNotEmpty) 'cookie': device.cookieHeader,
             },
             responseType: ResponseType.json,
@@ -562,15 +606,176 @@ class HongguoLocalEngine {
         );
         final extracted = _extractVideoModelFromResponse(res.data, videoId);
         if (extracted != null) {
-          HongguoPlaybackRoutes.instance.markHealthy(endpoint);
+          HongguoPlaybackRoutes.instance.markHealthy(
+            endpoint,
+            byEndpoint: true,
+          );
           return extracted;
         }
+        HongguoPlaybackRoutes.instance.markFailed(
+          endpoint,
+          cooldown: const Duration(minutes: 2),
+          byEndpoint: true,
+        );
       } catch (e) {
-        HongguoPlaybackRoutes.instance.markFailed(endpoint);
+        HongguoPlaybackRoutes.instance.markFailed(endpoint, byEndpoint: true);
         debugPrint('[HongguoLocalEngine] v3 host ($endpoint) lỗi: $e');
       }
     }
     return null;
+  }
+
+  /// Lấy danh sách toàn bộ tập (item_id số) qua API mobile `/reading/bookapi/directory/all_items/v/`.
+  static Future<HongguoSeriesDirectory?> fetchSeriesDirectory(
+    String seriesId, {
+    Dio? dio,
+  }) async {
+    final cleanId = seriesId.trim();
+    if (!RegExp(r'^\d+$').hasMatch(cleanId)) return null;
+
+    final device = await HongguoDeviceService.instance.getOrRegisterDevice();
+    final client = dio ?? _dio;
+    final hosts = dio != null
+        ? const <String>['api5-normal-sinfonlinea.fqnovel.com']
+        : const <String>[
+            'api5-normal-sinfonlinea.fqnovel.com',
+            'api5-normal-hl.fqnovel.com',
+            'reading.snssdk.com',
+            'is.snssdk.com',
+          ];
+
+    for (final host in hosts) {
+      try {
+        final baseUri = Uri.parse('https://$host$directoryAllItemsPath')
+            .replace(
+              queryParameters: <String, String>{
+                ...HongguoV5Constants.v3DeviceDefaults,
+                'book_id': cleanId,
+                'version_code': '73932',
+                'manifest_version_code': '73932',
+                'update_version_code': '73932',
+                'pv_player': '73932',
+                'version_name': '7.3.9.32',
+              },
+            );
+        final signed = HongguoSixgodSigner.signRequest(
+          url: baseUri.toString(),
+          body: '',
+          deviceId: device.deviceId,
+          installId: device.installId,
+          deviceToken: device.deviceToken,
+          includeHelios: true,
+          versionName: '7.3.9.32',
+          userAgentOverride: HongguoV5Constants.appUa,
+        );
+        final res = await client.get<dynamic>(
+          signed.signedUrl,
+          options: Options(
+            headers: <String, dynamic>{
+              ...signed.headers,
+              'Accept-Encoding': 'gzip',
+              if (device.cookieHeader.isNotEmpty) 'cookie': device.cookieHeader,
+            },
+            responseType: ResponseType.plain,
+            receiveTimeout: const Duration(seconds: 12),
+            validateStatus: (status) => status != null && status < 500,
+          ),
+        );
+        if (res.statusCode != 200) continue;
+        final parsed = parseSeriesDirectoryResponse(cleanId, res.data);
+        if (parsed != null && parsed.episodes.isNotEmpty) {
+          return parsed;
+        }
+      } catch (e) {
+        debugPrint('[HongguoLocalEngine] directory ($host) lỗi: $e');
+      }
+    }
+    return null;
+  }
+
+  /// Parse JSON phản hồi từ `/reading/bookapi/directory/all_items/v/`.
+  static HongguoSeriesDirectory? parseSeriesDirectoryResponse(
+    String seriesId,
+    dynamic raw,
+  ) {
+    dynamic root = raw;
+    if (root is String) {
+      final trimmed = root.trim();
+      if (!trimmed.startsWith('{')) return null;
+      try {
+        root = jsonDecode(trimmed);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (root is! Map || (root['code'] ?? -1) != 0) return null;
+    final data = root['data'];
+    if (data is! Map) return null;
+
+    final episodes = <({int index, String vid, String title})>[];
+    final seen = <String>{};
+    final rawItems = data['item_data_list'];
+    if (rawItems is List) {
+      for (final row in rawItems) {
+        if (row is! Map) continue;
+        final itemId = (row['item_id'] ?? '').toString().trim();
+        if (itemId.isEmpty || !RegExp(r'^\d+$').hasMatch(itemId)) continue;
+        if (!seen.add(itemId)) continue;
+        final epNum = episodes.length + 1;
+        episodes.add((index: epNum, vid: itemId, title: 'Tập $epNum'));
+      }
+    }
+    if (episodes.isEmpty && data['item_list'] is List) {
+      for (final rawId in (data['item_list'] as List)) {
+        final itemId = rawId?.toString().trim() ?? '';
+        if (itemId.isEmpty || !RegExp(r'^\d+$').hasMatch(itemId)) continue;
+        if (!seen.add(itemId)) continue;
+        final epNum = episodes.length + 1;
+        episodes.add((index: epNum, vid: itemId, title: 'Tập $epNum'));
+      }
+    }
+    if (episodes.isEmpty) return null;
+
+    final bookInfo = data['book_info'] is Map
+        ? Map<String, dynamic>.from(data['book_info'] as Map)
+        : const <String, dynamic>{};
+    final title = (bookInfo['original_book_name'] ??
+            bookInfo['book_name'] ??
+            bookInfo['series_name'] ??
+            '')
+        .toString()
+        .trim();
+    final cover = (bookInfo['expand_thumb_url'] ??
+            bookInfo['thumb_url'] ??
+            bookInfo['audio_thumb_url_hd'] ??
+            '')
+        .toString()
+        .trim();
+    final intro = (bookInfo['book_abstract_v2'] ??
+            bookInfo['abstract'] ??
+            bookInfo['series_intro'] ??
+            '')
+        .toString()
+        .trim();
+    final tagsRaw =
+        (bookInfo['pure_category_tags'] ?? bookInfo['tags'] ?? '').toString();
+    final tags = tagsRaw
+        .split(',')
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    final chapterNum =
+        int.tryParse((bookInfo['chapter_number'] ?? '').toString()) ?? 0;
+
+    return HongguoSeriesDirectory(
+      seriesId: seriesId,
+      title: title,
+      cover: cover,
+      intro: intro,
+      tags: tags,
+      totalEpisodes: chapterNum > episodes.length ? chapterNum : episodes.length,
+      episodes: episodes,
+    );
   }
 
   static Map<String, dynamic>? _extractVideoModelFromResponse(

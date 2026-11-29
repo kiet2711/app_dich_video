@@ -10,6 +10,7 @@ import 'package:ksub/domain/media/hongguo/hongguo_codec_capabilities.dart';
 import 'package:ksub/domain/media/hongguo/hongguo_device_service.dart';
 import 'package:ksub/domain/media/hongguo/hongguo_local_engine.dart';
 import 'package:ksub/domain/media/hongguo/hongguo_playback_routes.dart';
+import 'package:ksub/domain/media/hongguo_resolver.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -340,6 +341,163 @@ void main() {
       expect(infoAuto.selectedRendition?.width, 1080);
       expect(infoAuto.selectedRendition?.height, 1920);
       expect(infoAuto.realMainUrl, 'https://cdn.example.com/1080.mp4');
+    });
+
+    test('v3 fallback sends v3DeviceDefaults query params and prioritizes working hosts', () async {
+      final devDio = Dio();
+      devDio.httpClientAdapter = _FakeAdapter((options) async {
+        return ResponseBody.fromString(
+          jsonEncode(<String, dynamic>{
+            'device_id_str': '7491111111111111111',
+            'install_id_str': '7492222222222222222',
+          }),
+          200,
+        );
+      });
+      HongguoDeviceService.instance.setDioForTesting(devDio);
+
+      Uri? v3Uri;
+      final apiDio = Dio();
+      apiDio.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.uri.path.contains('/player/v1')) {
+          return ResponseBody.fromString('', 200);
+        }
+        v3Uri = options.uri;
+        return ResponseBody.fromString(
+          jsonEncode(<String, dynamic>{
+            'code': 0,
+            'data': <String, dynamic>{
+              '11223344': <String, dynamic>{
+                'video_model': <String, dynamic>{
+                  'video_duration': 90,
+                  'video_list': <String, dynamic>{
+                    'video_1': <String, dynamic>{
+                      'definition': '720p',
+                      'codec_type': 'h264',
+                      'main_url': 'https://cdn.example.com/v3_720.mp4',
+                    },
+                  },
+                },
+              },
+            },
+          }),
+          200,
+        );
+      });
+      HongguoLocalEngine.setDioForTesting(apiDio);
+
+      final info = await HongguoLocalEngine.resolveVideoInfo('11223344');
+      expect(info.realMainUrl, 'https://cdn.example.com/v3_720.mp4');
+      expect(v3Uri?.host, 'api5-normal-hl.fqnovel.com');
+      expect(v3Uri?.queryParameters['aid'], '8662');
+      expect(v3Uri?.queryParameters['version_code'], '71332');
+    });
+
+    test('getDramaDetail recovers all episodes from mobile directory when web vid_list uses v1_ tokens', () async {
+      final devDio = Dio();
+      devDio.httpClientAdapter = _FakeAdapter((options) async {
+        return ResponseBody.fromString(
+          jsonEncode(<String, dynamic>{
+            'device_id_str': '7491111111111111111',
+            'install_id_str': '7492222222222222222',
+          }),
+          200,
+        );
+      });
+      HongguoDeviceService.instance.setDioForTesting(devDio);
+
+      const seriesId = '7710503618658454553';
+      const ep1WebToken = 'v1_OrVn8y1MeMEceiaS9W_vEwgRLqA';
+      final webHtml = '''
+<!doctype html><html><head>
+<script type="application/ld+json">{"@type":"VideoObject","@id":"https://hongguoduanju.com/player/$seriesId/$ep1WebToken","url":"https://hongguoduanju.com/player/$seriesId/$ep1WebToken","contentUrl":"https://hongguoduanju.com/video/public/$ep1WebToken/360p.mp4"}</script>
+<script>window._ROUTER_DATA = ${jsonEncode(<String, dynamic>{
+        'loaderData': <String, dynamic>{
+          'player_(series_id)/page': <String, dynamic>{
+            'isSuccess': true,
+            'series_id': seriesId,
+            'vid': ep1WebToken,
+            'publicVideoSeo': <String, dynamic>{
+              'available': true,
+              'seriesId': seriesId,
+              'itemId': ep1WebToken,
+            },
+            'seriesDetail': <String, dynamic>{
+              'series_id': seriesId,
+              'series_name': '温夜潮湿',
+              'episode_cnt': 5,
+              'accessible_episode_cnt': 3,
+              'vid_list': <String>[ep1WebToken, 'v1_ep2', 'v1_ep3'],
+            },
+          },
+        },
+      })};</script>
+</head><body></body></html>
+''';
+
+      final resolverDio = Dio();
+      resolverDio.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.uri.path == '/player/$seriesId') {
+          return ResponseBody.fromString(
+            webHtml,
+            200,
+            headers: <String, List<String>>{
+              Headers.contentTypeHeader: <String>['text/html; charset=utf-8'],
+            },
+          );
+        }
+        if (options.uri.path == HongguoLocalEngine.directoryAllItemsPath) {
+          return ResponseBody.fromString(
+            jsonEncode(<String, dynamic>{
+              'code': 0,
+              'message': 'SUCCESS',
+              'data': <String, dynamic>{
+                'book_info': <String, dynamic>{
+                  'original_book_name': '温夜潮湿',
+                  'chapter_number': '5',
+                },
+                'item_data_list': <Map<String, dynamic>>[
+                  <String, dynamic>{'item_id': '7710505458045291545', 'title': '第1集'},
+                  <String, dynamic>{'item_id': '7710505735989251097', 'title': '第2集'},
+                  <String, dynamic>{'item_id': '7710505735989251098', 'title': '第3集'},
+                  <String, dynamic>{'item_id': '7710505442983562265', 'title': '第4集'},
+                  <String, dynamic>{'item_id': '7710505442983562266', 'title': '第5集'},
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        return ResponseBody.fromString('not found', 404);
+      });
+
+      final resolver = HongguoResolver(dio: resolverDio);
+      final detail = await resolver.getDramaDetail(seriesId);
+      expect(detail.title, '温夜潮湿');
+      expect(detail.totalEpisodes, 5);
+      expect(detail.episodes.length, 5);
+      expect(detail.episodes[0].vid, '7710505458045291545');
+      expect(detail.episodes[1].vid, '7710505735989251097');
+      expect(detail.episodes[3].vid, '7710505442983562265');
+
+      // Episode 1 still resolves public web MP4 despite numeric item_id vs web v1_ token.
+      final ep1Url = await resolver.getPublicWebPlayUrl(
+        seriesId,
+        detail.episodes[0].vid,
+        episodeIndex: 1,
+      );
+      expect(
+        ep1Url,
+        'https://hongguoduanju.com/video/public/$ep1WebToken/360p.mp4',
+      );
+
+      // Episode 2 skips web MP4 immediately.
+      final ep2Url = await resolver.getPublicWebPlayUrl(
+        seriesId,
+        detail.episodes[1].vid,
+        episodeIndex: 2,
+      );
+      expect(ep2Url, isNull);
     });
   });
 }

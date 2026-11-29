@@ -169,9 +169,11 @@ class HongguoResolver {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
   final Dio dio;
+  final bool _hasCustomDio;
 
   HongguoResolver({Dio? dio})
-    : dio =
+    : _hasCustomDio = dio != null,
+      dio =
           dio ??
           Dio(
             BaseOptions(
@@ -669,10 +671,16 @@ class HongguoResolver {
     String cleanId, {
     HongguoDramaItem? fallbackItem,
   }) async {
-    // Mở trang player để lấy đầy đủ vid_list và thông tin phim
+    // Mở trang player để lấy metadata/vid_list web (nếu có)
     final url = '$siteOrigin/player/$cleanId';
-    final res = await dio.get<String>(url);
-    final html = res.data ?? '';
+    var html = '';
+    Object? webError;
+    try {
+      final res = await dio.get<String>(url);
+      html = res.data ?? '';
+    } catch (e) {
+      webError = e;
+    }
 
     // Tên phim
     var title = _cleanJsonString(
@@ -684,9 +692,6 @@ class HongguoResolver {
     }
     if (title.isEmpty && (fallbackItem?.title ?? '').isNotEmpty) {
       title = fallbackItem!.title;
-    }
-    if (title.isEmpty) {
-      title = 'Phim Hồng Quả #$cleanId';
     }
 
     // Ảnh bìa
@@ -719,6 +724,7 @@ class HongguoResolver {
     final parsedTags = <String>[];
     final parsedCategoryIds = <String>[];
     var parsedSourceCategory = '';
+    var expectedEpisodeCount = fallbackItem?.episodeCount ?? 0;
     try {
       final router = _readRouterData(html);
       final loader = router?['loaderData'];
@@ -732,14 +738,24 @@ class HongguoResolver {
               parsedTags.addAll(parsedItem.tags);
               parsedCategoryIds.addAll(parsedItem.categoryIds);
               parsedSourceCategory = parsedItem.sourceCategory;
+              if (parsedItem.episodeCount > expectedEpisodeCount) {
+                expectedEpisodeCount = parsedItem.episodeCount;
+              }
             }
             break;
           }
         }
       }
     } catch (_) {}
+    final epCntMatch = RegExp(r'"episode_cnt"\s*:\s*(\d+)').firstMatch(html);
+    if (epCntMatch != null) {
+      final parsedCnt = int.tryParse(epCntMatch.group(1)!) ?? 0;
+      if (parsedCnt > expectedEpisodeCount) {
+        expectedEpisodeCount = parsedCnt;
+      }
+    }
 
-    final mergedTags = parsedTags.isNotEmpty
+    var mergedTags = parsedTags.isNotEmpty
         ? parsedTags
         : (fallbackItem?.tags ?? const <String>[]);
     final mergedCategoryIds = parsedCategoryIds.isNotEmpty
@@ -748,12 +764,6 @@ class HongguoResolver {
     var mergedSource = parsedSourceCategory.isNotEmpty
         ? parsedSourceCategory
         : (fallbackItem?.sourceCategory ?? '');
-    if (mergedSource.isEmpty) {
-      mergedSource = inferSourceCategoryFromIds(
-        mergedCategoryIds,
-        tags: mergedTags,
-      );
-    }
 
     // Số tập xem được trên nền tảng Web Hồng Quả (mặc định các phim web chỉ mở xem trước 3 tập)
     final accMatch = RegExp(r'"accessible_episode_cnt"\s*:\s*(\d+)')
@@ -762,7 +772,7 @@ class HongguoResolver {
         ? int.tryParse(accMatch.group(1)!) ?? 3
         : 3;
 
-    // Danh sách tập (vid_list)
+    // Danh sách tập (vid_list số từ web nếu còn)
     final vidListMatch = RegExp(r'"vid_list"\s*:\s*\[([^\]]*)\]')
         .firstMatch(html);
     final episodes = <HongguoEpisodeItem>[];
@@ -788,7 +798,60 @@ class HongguoResolver {
       }
     }
 
-    // Nếu không có vid_list, tìm từ các thẻ player links trong trang detail
+    // Web hongguoduanju.com mới chỉ nhúng 3 token `v1_...` (không phải item_id số) nên `episodes`
+    // sẽ rỗng hoặc thiếu so với `episode_cnt`. Khi đó gọi API mobile `directory/all_items/v/`.
+    if (episodes.isEmpty ||
+        (expectedEpisodeCount > 1 && episodes.length < expectedEpisodeCount)) {
+      final directory = await HongguoLocalEngine.fetchSeriesDirectory(
+        cleanId,
+        dio: _hasCustomDio ? dio : null,
+      );
+      if (directory != null && directory.episodes.isNotEmpty) {
+        episodes
+          ..clear()
+          ..addAll(
+            directory.episodes.map(
+              (ep) => HongguoEpisodeItem(
+                index: ep.index,
+                vid: ep.vid,
+                title: ep.title,
+                isAccessible: true,
+              ),
+            ),
+          );
+        if (title.isEmpty && directory.title.isNotEmpty) {
+          title = directory.title;
+        }
+        if (cover.isEmpty && directory.cover.isNotEmpty) {
+          cover = _normalizeImageUrl(directory.cover);
+        }
+        if (intro.isEmpty && directory.intro.isNotEmpty) {
+          intro = directory.intro;
+        }
+        if (mergedTags.isEmpty && directory.tags.isNotEmpty) {
+          mergedTags = directory.tags;
+        }
+        if (directory.totalEpisodes > expectedEpisodeCount) {
+          expectedEpisodeCount = directory.totalEpisodes;
+        }
+      }
+    }
+
+    if (episodes.isEmpty && html.isEmpty && webError != null) {
+      throw webError;
+    }
+
+    if (title.isEmpty) {
+      title = 'Phim Hồng Quả #$cleanId';
+    }
+    if (mergedSource.isEmpty) {
+      mergedSource = inferSourceCategoryFromIds(
+        mergedCategoryIds,
+        tags: mergedTags,
+      );
+    }
+
+    // Nếu không có cả vid_list lẫn directory API, tìm từ các thẻ player links trong trang detail
     if (episodes.isEmpty) {
       final detailUrl = '$siteOrigin/detail?series_id=$cleanId';
       try {
@@ -824,12 +887,16 @@ class HongguoResolver {
       } catch (_) {}
     }
 
+    final totalCount = episodes.length > expectedEpisodeCount
+        ? episodes.length
+        : (episodes.isNotEmpty ? episodes.length : accessibleEpisodes);
+
     return HongguoDramaDetail(
       seriesId: cleanId,
       title: title,
       cover: cover,
       intro: intro,
-      totalEpisodes: episodes.isNotEmpty ? episodes.length : accessibleEpisodes,
+      totalEpisodes: totalCount,
       tags: mergedTags,
       episodes: episodes,
       accessibleEpisodes: episodes.isNotEmpty
@@ -945,6 +1012,7 @@ class HongguoResolver {
           html,
           seriesId: seriesId,
           videoId: actualVid,
+          allowWebV1Ep1: url == '$siteOrigin/player/$seriesId',
         );
         if (webUrl != null && webUrl.isNotEmpty) {
           debugPrint(
@@ -1006,6 +1074,7 @@ class HongguoResolver {
           html,
           seriesId: seriesId,
           videoId: actualVid,
+          allowWebV1Ep1: url == '$siteOrigin/player/$seriesId',
         );
         if (webUrl != null) {
           debugPrint(
@@ -1145,6 +1214,7 @@ class HongguoResolver {
     String html, {
     required String seriesId,
     required String videoId,
+    bool allowWebV1Ep1 = false,
   }) {
     final router = _readRouterData(html);
     final loaderData = router?['loaderData'];
@@ -1173,7 +1243,10 @@ class HongguoResolver {
             .toString();
     final actualVideoId =
         (route['vid'] ?? route['publicVideoSeo']?['itemId'] ?? '').toString();
-    final expectedVideoId = videoId.isNotEmpty ? videoId : actualVideoId;
+    final effectiveVideoId =
+        (allowWebV1Ep1 && actualVideoId.startsWith('v1_'))
+            ? actualVideoId
+            : (videoId.isNotEmpty ? videoId : actualVideoId);
     final seriesDetail = route['seriesDetail'];
     final publicSeo = route['publicVideoSeo'];
     if (actualSeriesId != seriesId ||
@@ -1184,9 +1257,9 @@ class HongguoResolver {
         (publicSeo['seriesId'] ?? '').toString() != actualSeriesId) {
       return null;
     }
-    if (expectedVideoId.isNotEmpty &&
+    if (effectiveVideoId.isNotEmpty &&
         actualVideoId.isNotEmpty &&
-        actualVideoId != expectedVideoId) {
+        actualVideoId != effectiveVideoId) {
       return null;
     }
 
@@ -1198,9 +1271,9 @@ class HongguoResolver {
               uri.host.endsWith('.hongguoduanju.com'))) {
         return false;
       }
-      return uri.path == '/player/$actualSeriesId/$expectedVideoId' ||
+      return uri.path == '/player/$actualSeriesId/$effectiveVideoId' ||
           uri.path == '/player/$actualSeriesId' ||
-          uri.path == '/player/_/$expectedVideoId';
+          uri.path == '/player/_/$effectiveVideoId';
     }
 
     final scripts = RegExp(

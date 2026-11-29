@@ -6,33 +6,49 @@ class HongguoPlaybackRoutes {
   static const Duration defaultCooldown = Duration(minutes: 5);
   final Map<String, DateTime> _hostCooldownUntil = <String, DateTime>{};
 
-  void markFailed(String url, {Duration cooldown = defaultCooldown}) {
-    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
-    if (host.isEmpty) return;
-    _hostCooldownUntil[host] = DateTime.now().add(cooldown);
+  String _routeKey(String url, {bool byEndpoint = false}) {
+    final uri = Uri.tryParse(url);
+    final host = uri?.host.toLowerCase() ?? '';
+    if (host.isEmpty) return '';
+    if (!byEndpoint) return host;
+    return 'ep:$host${uri!.path}';
   }
 
-  void markHealthy(String url) {
-    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
-    if (host.isEmpty) return;
-    _hostCooldownUntil.remove(host);
+  void markFailed(
+    String url, {
+    Duration cooldown = defaultCooldown,
+    bool byEndpoint = false,
+  }) {
+    final key = _routeKey(url, byEndpoint: byEndpoint);
+    if (key.isEmpty) return;
+    _hostCooldownUntil[key] = DateTime.now().add(cooldown);
   }
 
-  bool isCooledDown(String url, {DateTime? now}) {
-    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
-    if (host.isEmpty) return false;
-    final until = _hostCooldownUntil[host];
+  void markHealthy(String url, {bool byEndpoint = false}) {
+    final key = _routeKey(url, byEndpoint: byEndpoint);
+    if (key.isEmpty) return;
+    _hostCooldownUntil.remove(key);
+  }
+
+  bool isCooledDown(String url, {DateTime? now, bool byEndpoint = false}) {
+    final key = _routeKey(url, byEndpoint: byEndpoint);
+    if (key.isEmpty) return false;
+    final until = _hostCooldownUntil[key];
     if (until == null) return false;
     final t = now ?? DateTime.now();
     if (!t.isBefore(until)) {
-      _hostCooldownUntil.remove(host);
+      _hostCooldownUntil.remove(key);
       return false;
     }
     return true;
   }
 
-  /// Sắp xếp lại danh sách URL ứng viên: host khoẻ đứng trước, host đang cooldown đứng sau.
-  List<String> orderUrls(List<String> candidates, {DateTime? now}) {
+  /// Sắp xếp lại danh sách URL ứng viên: route khoẻ đứng trước, route đang cooldown đứng sau.
+  List<String> orderUrls(
+    List<String> candidates, {
+    DateTime? now,
+    bool byEndpoint = false,
+  }) {
     final unique = <String>[];
     final seen = <String>{};
     for (final raw in candidates) {
@@ -46,7 +62,7 @@ class HongguoPlaybackRoutes {
     final healthy = <String>[];
     final cooled = <String>[];
     for (final url in unique) {
-      if (isCooledDown(url, now: now)) {
+      if (isCooledDown(url, now: now, byEndpoint: byEndpoint)) {
         cooled.add(url);
       } else {
         healthy.add(url);
