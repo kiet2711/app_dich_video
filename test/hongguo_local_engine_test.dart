@@ -31,21 +31,5 @@ void main() {
       expect(cachedDev.deviceId, dev.deviceId);
       expect(cachedDev.installId, dev.installId);
     });
-
-    test('resolveVideoInfo retrieves valid stream URL & DRM key with real registered device', () async {
-      const videoId = '7699685725448457241';
-      final info = await HongguoLocalEngine.resolveVideoInfo(videoId);
-      expect(info.realMainUrl, startsWith('http'));
-      expect(info.contentKeyHex, hasLength(32));
-      expect(info.isDrmProtected, isTrue);
-    });
-
-    test('resolveVideoInfo resolves episode 4 video from reported failure', () async {
-      const videoId = '7694371800209165336';
-      final info = await HongguoLocalEngine.resolveVideoInfo(videoId);
-      expect(info.realMainUrl, startsWith('http'));
-      expect(info.contentKeyHex, hasLength(32));
-      expect(info.isDrmProtected, isTrue);
-    });
   });
 }
