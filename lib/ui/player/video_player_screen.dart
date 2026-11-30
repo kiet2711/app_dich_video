@@ -539,18 +539,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         await _applyAudioVolumes();
       }
 
-      try {
-        final history = await HistoryRepository.getInstance();
-        await history.saveHistory(
-          videoPath: _sourceVideoUrl,
-          document: _currentDocument,
-          title: _originalTitle ?? _currentTitle,
-          ttsVoice: voice.displayName,
-          lastPositionMs: _currentPosMs,
-          durationMs: _controller?.value.duration.inMilliseconds ?? 0,
-          coverUrl: _coverUrl,
-        );
-      } catch (_) {}
+      if (_currentDocument.isNotEmpty) {
+        try {
+          final history = await HistoryRepository.getInstance();
+          await history.saveHistory(
+            videoPath: _sourceVideoUrl,
+            document: _currentDocument,
+            title: _originalTitle ?? _currentTitle,
+            ttsVoice: voice.displayName,
+            lastPositionMs: _currentPosMs,
+            durationMs: _controller?.value.duration.inMilliseconds ?? 0,
+            coverUrl: _coverUrl,
+          );
+        } catch (_) {}
+      }
 
       if (mounted) {
         setState(() {
@@ -1426,34 +1428,23 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   episodeIndex: _currentEpisodeIndex,
                   seriesTitle: detail.title,
                 );
-                if (!marked) {
-                  final normTitle = detail.title.trim().toLowerCase();
-                  final seriesTracked = history.getHistory().any(
-                    (h) =>
-                        h.seriesId == detail.seriesId ||
-                        ((h.seriesId == null || h.seriesId!.isEmpty) &&
-                            normTitle.isNotEmpty &&
-                            h.extractedSeriesTitle.trim().toLowerCase() ==
-                                normTitle),
+                if (!marked && _currentDocument.isNotEmpty) {
+                  await history.saveHistory(
+                    videoPath: _sourceVideoUrl.isNotEmpty
+                        ? _sourceVideoUrl
+                        : targetPath,
+                    title: '${detail.title} - Tập $_currentEpisodeIndex',
+                    document: _currentDocument,
+                    durationMs: durationMs,
+                    lastPositionMs: startPosMs > 0 ? startPosMs : null,
+                    seriesId: detail.seriesId,
+                    seriesCover: detail.cover,
+                    episodeIndex: _currentEpisodeIndex,
+                    totalEpisodes: detail.totalEpisodes > 0
+                        ? detail.totalEpisodes
+                        : detail.episodes.length,
+                    isOnlineStream: targetPath.startsWith('http'),
                   );
-                  if (seriesTracked) {
-                    await history.saveHistory(
-                      videoPath: _sourceVideoUrl.isNotEmpty
-                          ? _sourceVideoUrl
-                          : targetPath,
-                      title: '${detail.title} - Tập $_currentEpisodeIndex',
-                      document: _currentDocument,
-                      durationMs: durationMs,
-                      lastPositionMs: startPosMs > 0 ? startPosMs : null,
-                      seriesId: detail.seriesId,
-                      seriesCover: detail.cover,
-                      episodeIndex: _currentEpisodeIndex,
-                      totalEpisodes: detail.totalEpisodes > 0
-                          ? detail.totalEpisodes
-                          : detail.episodes.length,
-                      isOnlineStream: targetPath.startsWith('http'),
-                    );
-                  }
                 }
                 return marked;
               })
@@ -6434,15 +6425,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           }
         }
         if (!updated) {
-          final normTitle = detail.title.trim().toLowerCase();
-          final seriesTracked = history.getHistory().any(
-            (h) =>
-                h.seriesId == detail.seriesId ||
-                ((h.seriesId == null || h.seriesId!.isEmpty) &&
-                    normTitle.isNotEmpty &&
-                    h.extractedSeriesTitle.trim().toLowerCase() == normTitle),
-          );
-          if (seriesTracked || positionMs > 1000) {
+          // Chỉ tạo mới mục lịch sử khi tập hiện tại đã có phụ đề Vietsub;
+          // không tự tạo lịch sử thô khi người dùng lướt xem thử trong Chọn tập.
+          if (_currentDocument.isNotEmpty) {
             final durMs =
                 controller?.value.duration.inMilliseconds ??
                 _hongguoVideoInfo?.durationMs ??
@@ -6571,7 +6556,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       episodeIndex: widget.dramaDetail != null ? _currentEpisodeIndex : null,
     );
 
-    if (!updatedExisting) {
+    if (!updatedExisting && shiftedDocument.isNotEmpty) {
       await history.saveHistory(
         videoPath: _sourceVideoUrl,
         title: _originalTitle ?? _currentTitle,

@@ -6911,7 +6911,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     bool isPrefetch = false,
   }) async {
     final seriesId = item.detail.seriesId.trim();
-    if (seriesId.isEmpty || item.episodeIndex <= 0) return;
+    if (seriesId.isEmpty || item.episodeIndex <= 0 || doc.isEmpty) return;
     final mediaKey = _mediaKey(item);
     final effectiveDurationMs = durationMs > 0
         ? durationMs
@@ -6986,7 +6986,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
       if (!updated) {
         final memDoc = _episodeDocuments[docKey];
-        if (memDoc != null) {
+        // Chỉ lưu lịch sử khi tập đã có Vietsub; không lưu tập xem thử chưa sub.
+        if (memDoc != null && memDoc.isNotEmpty) {
           await _saveFeedEpisodeToHistory(
             item,
             memDoc,
@@ -6994,24 +6995,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             positionMs: positionMs,
             isPrefetch: false,
           );
-        } else if (allowCreateForTrackedSeries && _isDramaEpisodeMode) {
-          final normTitle = item.detail.title.trim().toLowerCase();
-          final seriesTracked = historyRepo.getHistory().any(
-            (h) =>
-                h.seriesId == seriesId ||
-                ((h.seriesId == null || h.seriesId!.isEmpty) &&
-                    normTitle.isNotEmpty &&
-                    h.extractedSeriesTitle.trim().toLowerCase() == normTitle),
-          );
-          if (seriesTracked || positionMs >= 1000) {
-            await _saveFeedEpisodeToHistory(
-              item,
-              SubtitleDocument(),
-              durationMs: durationMs,
-              positionMs: positionMs,
-              isPrefetch: false,
-            );
-          }
         }
       }
     } catch (e) {

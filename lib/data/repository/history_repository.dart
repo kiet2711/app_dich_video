@@ -25,6 +25,7 @@ class HistoryRepository {
     final sp = await SharedPreferences.getInstance();
     final repo = HistoryRepository(sp);
     await repo.migrateHistoryPaths();
+    await repo.purgeUnsubbedNonBilibili();
     historyNotifier.value = repo.getHistory();
     return repo;
   }
@@ -223,12 +224,6 @@ class HistoryRepository {
     bool isPrefetch = false,
     bool isOnlineStream = false,
   }) async {
-    final docs = await getApplicationDocumentsDirectory();
-    final savedSubtitlesDir = Directory('${docs.path}/saved_subtitles');
-    if (!await savedSubtitlesDir.exists()) {
-      await savedSubtitlesDir.create(recursive: true);
-    }
-
     final items = getHistory();
     final normalizedSeriesId = seriesId?.trim();
     final hasEpisodeIdentity = normalizedSeriesId != null &&
@@ -245,6 +240,51 @@ class HistoryRepository {
       if (matchesBilibiliUrl(it.videoPath, videoPath)) return true;
       return false;
     }).firstOrNull;
+
+    // Không ghi đè mất phụ đề của mục đã có bằng document rỗng.
+    if (document.isEmpty && existing != null && existing.hasVietsub) {
+      return existing;
+    }
+
+    final isBilibiliTarget = HistoryItem.isBilibiliEntry(
+      videoPath: videoPath,
+      id: existing?.id ?? '',
+      title: title,
+      seriesId: seriesId ?? existing?.seriesId,
+    );
+    // Chỉ nguồn Bilibili mới được lưu lịch sử khi chưa có phụ đề Vietsub;
+    // Hồng Quả & các video khác bắt buộc phải có ít nhất 1 câu phụ đề.
+    if (document.isEmpty && !isBilibiliTarget) {
+      if (existing != null) {
+        return existing;
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      return HistoryItem(
+        id: 'unpersisted_$now',
+        title: title,
+        originalTitle: title,
+        videoPath: videoPath,
+        srtPath: '',
+        timestamp: now,
+        durationMs: durationMs,
+        sentenceCount: 0,
+        lastPositionMs: lastPositionMs ?? 0,
+        seriesId: seriesId,
+        seriesCover: coverUrl ?? seriesCover,
+        episodeIndex: episodeIndex,
+        totalEpisodes: totalEpisodes,
+        isOnlineStream: isOnlineStream ||
+            videoPath.startsWith('http://') ||
+            videoPath.startsWith('https://'),
+      );
+    }
+
+    final docs = await getApplicationDocumentsDirectory();
+    final savedSubtitlesDir = Directory('${docs.path}/saved_subtitles');
+    if (!await savedSubtitlesDir.exists()) {
+      await savedSubtitlesDir.create(recursive: true);
+    }
+
     final id = existing?.id ?? DateTime.now().millisecondsSinceEpoch.toString();
 
     final srtFile = existing != null
@@ -810,6 +850,17 @@ class HistoryRepository {
     for (final item in removed) {
       await _deleteItemFiles(item);
     }
+  }
+
+  /// Dọn dẹp các mục lịch sử chưa có phụ đề Vietsub (trừ nguồn Bilibili).
+  Future<int> purgeUnsubbedNonBilibili() async {
+    final staleIds = getHistory()
+        .where((it) => !it.hasVietsub && !it.isBilibiliSource)
+        .map((it) => it.id)
+        .toList();
+    if (staleIds.isEmpty) return 0;
+    await deleteItems(staleIds);
+    return staleIds.length;
   }
 
   Future<void> clearAll() async {

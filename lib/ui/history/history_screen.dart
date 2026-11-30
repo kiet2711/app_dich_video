@@ -432,51 +432,36 @@ class _HistoryScreenState extends State<HistoryScreen>
   }
 
   @override
+  void reassemble() {
+    super.reassemble();
+    unawaited(_load());
+  }
+
+  @override
   void dispose() {
     HistoryRepository.historyNotifier.removeListener(_onHistoryNotifierChanged);
     _historyTabController.dispose();
     super.dispose();
   }
 
-  bool _isHongguoItem(HistoryItem it) {
-    // Nếu có dấu hiệu là video Bilibili thì không bao giờ gom vào Hồng Quả
-    if (BilibiliResolver.isBilibiliUrl(it.videoPath) ||
-        it.videoPath.toLowerCase().contains('bilibili') ||
-        it.id.toLowerCase().contains('bili_') ||
-        RegExp(r'BV1[0-9a-zA-Z]{9}', caseSensitive: false).hasMatch(it.videoPath) ||
-        RegExp(r'BV1[0-9a-zA-Z]{9}', caseSensitive: false).hasMatch(it.id)) {
-      return false;
-    }
-    if (it.isSeriesEpisode || (it.seriesId != null && it.seriesId!.isNotEmpty)) return true;
-    final vp = it.videoPath.toLowerCase();
-    final id = it.id.toLowerCase();
-    return vp.contains('hongguo') ||
-        vp.contains('pull-hls') ||
-        vp.startsWith('hg_') ||
-        id.startsWith('hg_');
-  }
+  bool _isHongguoItem(HistoryItem it) => it.isHongguoSource;
 
-  bool _isBilibiliItem(HistoryItem it) {
-    if (_isHongguoItem(it)) return false;
-    if (BilibiliResolver.isBilibiliUrl(it.videoPath)) return true;
-    final vp = it.videoPath.toLowerCase();
-    final id = it.id.toLowerCase();
-    return vp.contains('bilibili') ||
-        vp.contains('bili_') ||
-        id.contains('bili_') ||
-        RegExp(r'BV1[0-9a-zA-Z]{9}', caseSensitive: false).hasMatch(vp) ||
-        RegExp(r'BV1[0-9a-zA-Z]{9}', caseSensitive: false).hasMatch(it.title);
-  }
+  bool _isBilibiliItem(HistoryItem it) => it.isBilibiliSource;
 
   List<HistoryItem> _filterItemsForTab(List<HistoryItem> allItems, int tabIndex) {
     if (tabIndex == 0) {
-      return allItems.where(_isHongguoItem).toList();
+      return allItems
+          .where((it) => _isHongguoItem(it) && it.hasVietsub)
+          .toList();
     } else if (tabIndex == 1) {
       return allItems.where(_isBilibiliItem).toList();
     } else if (tabIndex == 2) {
       return const [];
     } else {
-      return allItems.where((it) => !_isHongguoItem(it) && !_isBilibiliItem(it)).toList();
+      return allItems
+          .where((it) =>
+              !_isHongguoItem(it) && !_isBilibiliItem(it) && it.hasVietsub)
+          .toList();
     }
   }
 

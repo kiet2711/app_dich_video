@@ -45,6 +45,111 @@ class HistoryItem {
     this.isOnlineStream = false,
   });
 
+  static final RegExp _bilibiliBvPattern = RegExp(
+    r'(?:^|[\/\?&=#_\s\[])BV1[0-9a-zA-Z]{9}(?:[\/\?&=#_\s\]\.]|$)',
+    caseSensitive: false,
+  );
+  static final RegExp _bilibiliAvPattern = RegExp(
+    r'(?:^|[\/\?&=#])av\d+(?:[\/\?&=#]|$)',
+    caseSensitive: false,
+  );
+  static final RegExp _hongguoHostPattern = RegExp(
+    r'(hongguo|novelfm|fanqie|fqnovel|pull-hls|v\d+-hongguo)',
+    caseSensitive: false,
+  );
+
+  static bool _hasExplicitHongguoSignal({
+    required String videoPath,
+    String id = '',
+    String? seriesId,
+  }) {
+    if (seriesId != null && seriesId.trim().isNotEmpty) return true;
+    final vp = videoPath.toLowerCase();
+    final lowerId = id.toLowerCase();
+    return vp.startsWith('hg_') ||
+        lowerId.startsWith('hg_') ||
+        _hongguoHostPattern.hasMatch(vp) ||
+        _hongguoHostPattern.hasMatch(lowerId);
+  }
+
+  /// Nguồn mục lịch sử có thuộc Bilibili hay không.
+  static bool isBilibiliEntry({
+    required String videoPath,
+    String id = '',
+    String title = '',
+    String? seriesId,
+  }) {
+    if (_hasExplicitHongguoSignal(
+      videoPath: videoPath,
+      id: id,
+      seriesId: seriesId,
+    )) {
+      return false;
+    }
+    final lowerPath = videoPath.toLowerCase();
+    final lowerId = id.toLowerCase();
+    final lowerTitle = title.toLowerCase();
+    if (lowerPath.contains('bilibili.com') ||
+        lowerPath.contains('b23.tv') ||
+        lowerPath.contains('bilivideo') ||
+        lowerPath.contains('hdslb') ||
+        lowerPath.contains('bilibili') ||
+        lowerPath.contains('bili_') ||
+        lowerId.contains('bili_') ||
+        lowerId.contains('bilibili') ||
+        lowerTitle.contains('[bili]')) {
+      return true;
+    }
+    return _bilibiliBvPattern.hasMatch(videoPath) ||
+        _bilibiliBvPattern.hasMatch(id) ||
+        _bilibiliBvPattern.hasMatch(title) ||
+        _bilibiliAvPattern.hasMatch(videoPath);
+  }
+
+  /// Nguồn mục lịch sử có thuộc Hongguo (phim ngắn) hay không.
+  static bool isHongguoEntry({
+    required String videoPath,
+    String id = '',
+    String title = '',
+    String? seriesId,
+  }) {
+    if (isBilibiliEntry(
+      videoPath: videoPath,
+      id: id,
+      title: title,
+      seriesId: seriesId,
+    )) {
+      return false;
+    }
+    if (_hasExplicitHongguoSignal(
+      videoPath: videoPath,
+      id: id,
+      seriesId: seriesId,
+    )) {
+      return true;
+    }
+    return RegExp(r'-\s*Tập\s*\d+', caseSensitive: false).hasMatch(title);
+  }
+
+  /// Có thuộc Hongguo hay không.
+  bool get isHongguoSource => isHongguoEntry(
+        videoPath: videoPath,
+        id: id,
+        title: title,
+        seriesId: seriesId,
+      );
+
+  /// Có thuộc Bilibili hay không.
+  bool get isBilibiliSource => isBilibiliEntry(
+        videoPath: videoPath,
+        id: id,
+        title: title,
+        seriesId: seriesId,
+      );
+
+  /// Đã có ít nhất 1 câu phụ đề Vietsub hay chưa.
+  bool get hasVietsub => sentenceCount > 0;
+
   bool get isSeriesEpisode {
     if (seriesId != null && seriesId!.isNotEmpty) return true;
     return RegExp(r'-\s*Tập\s*\d+', caseSensitive: false).hasMatch(title);

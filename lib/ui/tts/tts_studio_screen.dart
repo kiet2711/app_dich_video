@@ -749,7 +749,12 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
   Future<void> _persistDocumentToHistory() async {
     final document = _doc;
     final videoPath = _videoPath;
-    if (document == null || videoPath == null || videoPath.isEmpty) return;
+    if (document == null ||
+        document.isEmpty ||
+        videoPath == null ||
+        videoPath.isEmpty) {
+      return;
+    }
     try {
       final repository = await HistoryRepository.getInstance();
       await repository.saveHistory(
