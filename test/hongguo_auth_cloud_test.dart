@@ -537,6 +537,66 @@ void main() {
       );
       expect(postSigned.headers['content-type'], 'application/json; charset=UTF-8');
     });
+
+    test('parses string-typed code and episode_cnt in multi-detail response without cast error', () async {
+      final dio = Dio();
+      dio.httpClientAdapter = _MockAdapter((options) async {
+        final path = options.uri.path;
+        if (path == '/reading/user/info/v1/') {
+          return ResponseBody.fromString(
+            jsonEncode(<String, dynamic>{
+              'code': '0',
+              'data': <String, dynamic>{
+                'biz_user_id': 'biz_999',
+                'user_name': 'TesterHG',
+              },
+            }),
+            200,
+          );
+        }
+        if (path == '/reading/bookapi/read_progress/list/v1/') {
+          return ResponseBody.fromString(
+            jsonEncode(<String, dynamic>{
+              'code': '0',
+              'video_data': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'series_id': '77115',
+                  'vid': '7711540627023875097',
+                  'vid_index': '13',
+                  'current_play_time': '0',
+                  'current_total_time': '85020',
+                  'last_watch_time': 1796036000,
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (path == '/reading/bookapi/multi-detail/v1/') {
+          return ResponseBody.fromString(
+            jsonEncode(<String, dynamic>{
+              'code': '0',
+              'data': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'book_id': '77115',
+                  'book_name': 'String Episode Test',
+                  'episode_cnt': '222',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return ResponseBody.fromString('{"code":"0"}', 200);
+      });
+
+      final cloud = HongguoCloudAccountService.instance;
+      cloud.setDioForTesting(dio);
+      await cloud.onLoginSucceeded(creds);
+      expect(cloud.state.value.history.single.title, 'String Episode Test');
+      expect(cloud.state.value.history.single.totalEpisodes, 222);
+      await cloud.logout();
+    });
   });
 }
 

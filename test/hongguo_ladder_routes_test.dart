@@ -192,7 +192,10 @@ void main() {
       var sawV3 = false;
       final apiDio = Dio();
       apiDio.httpClientAdapter = _FakeAdapter((options) async {
-        if (options.uri.path.contains('/player/v1')) {
+        final path = options.uri.path;
+        if (path.contains('/player/v1') ||
+            path.contains('/preload/v1') ||
+            path.contains('/video_tab/')) {
           sawV5 = true;
           return ResponseBody.fromString('{"code":100103}', 200);
         }
@@ -359,7 +362,10 @@ void main() {
       Uri? v3Uri;
       final apiDio = Dio();
       apiDio.httpClientAdapter = _FakeAdapter((options) async {
-        if (options.uri.path.contains('/player/v1')) {
+        final path = options.uri.path;
+        if (path.contains('/player/v1') ||
+            path.contains('/preload/v1') ||
+            path.contains('/video_tab/')) {
           return ResponseBody.fromString('', 200);
         }
         v3Uri = options.uri;
@@ -498,6 +504,69 @@ void main() {
         episodeIndex: 2,
       );
       expect(ep2Url, isNull);
+    });
+
+    test('falls back from empty preload/v1 to GET video_tab/multi_video_model/v1/', () async {
+      final devDio = Dio();
+      devDio.httpClientAdapter = _FakeAdapter((options) async {
+        return ResponseBody.fromString(
+          jsonEncode(<String, dynamic>{
+            'device_id_str': '7491111111111111111',
+            'install_id_str': '7492222222222222222',
+          }),
+          200,
+        );
+      });
+      HongguoDeviceService.instance.setDioForTesting(devDio);
+
+      var sawPreload = false;
+      var sawVideoTab = false;
+      final apiDio = Dio();
+      apiDio.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.uri.path.contains('/preload/v1')) {
+          sawPreload = true;
+          expect(options.method, 'POST');
+          expect(options.uri.queryParameters['version_code'], '74532');
+          return ResponseBody.fromString('', 200);
+        }
+        if (options.uri.path.contains('/video_tab/')) {
+          sawVideoTab = true;
+          expect(options.method, 'GET');
+          expect(options.uri.queryParameters['video_id'], '7711540627023875097');
+          return ResponseBody.fromString(
+            jsonEncode(<String, dynamic>{
+              'code': 0,
+              'data': <String, dynamic>{
+                'video_model_data': <String, dynamic>{
+                  '7711540627023875097': <String, dynamic>{
+                    'video_model': <String, dynamic>{
+                      'video_duration': 85.02,
+                      'video_list': <String, dynamic>{
+                        'video_1': <String, dynamic>{
+                          'definition': '1080p',
+                          'codec_type': 'bytevc1',
+                          'main_url': base64Encode(
+                            utf8.encode('https://cdn.example.com/tab_1080.mp4'),
+                          ),
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return ResponseBody.fromString('', 200);
+      });
+      HongguoLocalEngine.setDioForTesting(apiDio);
+
+      final info = await HongguoLocalEngine.resolveVideoInfo('7711540627023875097');
+      expect(sawPreload, isTrue);
+      expect(sawVideoTab, isTrue);
+      expect(info.realMainUrl, 'https://cdn.example.com/tab_1080.mp4');
+      expect(info.durationMs, 85020);
     });
   });
 }

@@ -1076,7 +1076,7 @@ class HongguoCloudAccountService {
       throw HongguoAuthException('$stage sai cấu trúc dữ liệu');
     }
     final root = Map<String, dynamic>.from(decoded);
-    final code = (root['code'] as num?)?.toInt() ?? 0;
+    final code = _readInt(root['code']);
     if (code != 0) {
       throw HongguoAuthException('$stage bị từ chối (mã lỗi $code)', errorCode: code);
     }
@@ -1089,7 +1089,7 @@ class HongguoCloudAccountService {
       'episode_count',
       'drama_chapter_number',
     ]) {
-      final v = (row[key] as num?)?.toInt() ?? 0;
+      final v = _readInt(row[key]);
       if (v > 0) return v;
     }
     return 0;

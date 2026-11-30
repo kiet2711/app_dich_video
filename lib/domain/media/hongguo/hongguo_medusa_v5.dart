@@ -56,7 +56,7 @@ class HongguoAesV3V5 {
       var c = expanded[at + 2];
       var d = expanded[at + 3];
       if ((i & 3) == 0) {
-        final t = ((initial >>> (rounds & 24)) ^ _box[b]) & 0xFF;
+        final t = ((initial.toSigned(32) >> (rounds & 24)) ^ _box[b]) & 0xFF;
         b = _box[c];
         c = _box[d];
         d = _box[a];
@@ -369,6 +369,13 @@ class HongguoMedusaV5 {
     return out;
   }
 
+  static String normalizeDeviceToken(String processNonce) {
+    if (processNonce.length == 25 && processNonce.startsWith('A')) {
+      return processNonce;
+    }
+    return 'A${processNonce}AAAAAAAAAAAAAAAAAAAAAAAA'.substring(0, 25);
+  }
+
   /// Sinh header `x-medusa` bản v5 (`v04.10.03-ml-android`).
   static String genMedusaV5({
     required String url,
@@ -381,6 +388,10 @@ class HongguoMedusaV5 {
     required String deviceType,
     required String processNonce,
     required int processStartedMs,
+    String deviceBrand = 'HONOR',
+    int? clockMs,
+    int? envLaunch,
+    int? envPid,
     int? messageRand,
     int? nonceRand,
     int? tailRand,
@@ -391,42 +402,85 @@ class HongguoMedusaV5 {
     final bodyMd5 =
         body != null ? Uint8List.fromList(md5.convert(body).bytes) : Uint8List(16);
     final f13 = hashF13V5(query, bodyMd5, ts);
-    final flags = Uint8List(8);
+    final flags = Uint8List.fromList(<int>[0x44, 0x80, 0, 0, 0, 0, 0, 0]);
+    final effectiveBrand = deviceBrand.isNotEmpty ? deviceBrand : 'HONOR';
+    final token = normalizeDeviceToken(processNonce);
+
+    final rng = Random.secure();
+    int nextRand32() =>
+        (rng.nextInt(0x10000) << 16) | rng.nextInt(0x10000);
+
+    final deterministic = messageRand != null;
+    final effectiveClockMs =
+        clockMs ?? (deterministic ? ts * 1000 : DateTime.now().millisecondsSinceEpoch);
+    final effectiveEnvLaunch = envLaunch ?? (deterministic ? 110 : rng.nextInt(21) + 100);
+    final effectiveEnvPid = envPid ?? (deterministic ? 10500 : rng.nextInt(2000) + 10001);
 
     final deviceInfo = _encodeProto(<_ProtoField>[
       _ProtoField.sint(1, 1),
       _ProtoField.sint(2, 2),
       _ProtoField.str(3, '8662'),
       _ProtoField.str(4, deviceId),
-      _ProtoField.str(5, processNonce),
+      _ProtoField.str(5, token),
       _ProtoField.str(6, '!noperm!'),
+      _ProtoField.sint(7, -888888),
+      _ProtoField.sint(8, -888888),
+      _ProtoField.sint(9, 3),
+      _ProtoField.sint(10, -888888),
+      _ProtoField.str(11, '!notset!'),
       _ProtoField.str(12, 'Asia/Shanghai,8'),
       _ProtoField.str(13, 'zh_CN'),
+      _ProtoField.sint(14, 4),
+      _ProtoField.float32(16, 0.0),
+      _ProtoField.float32(17, 0.0),
+      _ProtoField.float32(18, 0.0),
+      _ProtoField.float32(19, 0.0),
+      _ProtoField.float32(20, 0.0),
+      _ProtoField.float32(21, 0.0),
       _ProtoField.str(22, osVersion),
+      _ProtoField.sint(23, 41),
+      _ProtoField.sint(24, 36),
       _ProtoField.sint(25, processStartedMs),
+      _ProtoField.sint(26, processStartedMs),
+      _ProtoField.sint(27, processStartedMs),
+      _ProtoField.sint(28, effectiveClockMs),
+      _ProtoField.sint(29, -1),
       _ProtoField.str(30, deviceType),
-      _ProtoField.str(31, 'HONOR'),
+      _ProtoField.str(31, effectiveBrand),
       _ProtoField.str(32, deviceType),
-      _ProtoField.str(34, 'HONOR'),
+      _ProtoField.str(33, deviceType),
+      _ProtoField.str(34, effectiveBrand),
+      _ProtoField.str(35, effectiveBrand),
+      _ProtoField.str(36, effectiveBrand),
+      _ProtoField.sint(38, 31),
     ]);
 
     final env = _encodeProto(<_ProtoField>[
+      _ProtoField.sint(1, effectiveEnvLaunch),
+      _ProtoField.sint(2, 247235599),
+      _ProtoField.sint(3, 247235596),
+      _ProtoField.sint(5, 7),
       _ProtoField.str(6, 'v04.10.03.04-bugfix'),
+      _ProtoField.sint(7, effectiveEnvPid),
       _ProtoField.str(8, channel),
       _ProtoField.bytes(12, deviceInfo),
+      _ProtoField.bytes(
+        13,
+        _encodeProto(<_ProtoField>[
+          _ProtoField.sint(1, ts),
+          _ProtoField.sint(2, -2),
+          _ProtoField.sint(4, 200),
+        ]),
+      ),
       _ProtoField.str(14, versionName),
     ]);
 
     final nested15 = _encodeProto(<_ProtoField>[
-      _ProtoField.sint(1, 1),
-      _ProtoField.sint(2, 1),
-      _ProtoField.sint(3, 1),
-      _ProtoField.sint(5, 1),
+      _ProtoField.sint(1, 305),
+      _ProtoField.sint(2, 4),
+      _ProtoField.sint(3, 694367),
+      _ProtoField.sint(5, 1621072674),
     ]);
-
-    final rng = Random.secure();
-    int nextRand32() =>
-        (rng.nextInt(0x10000) << 16) | rng.nextInt(0x10000);
 
     final msgRand = (messageRand ?? nextRand32()) & 0xFFFFFFFF;
     final message = _encodeProto(<_ProtoField>[
@@ -444,9 +498,10 @@ class HongguoMedusaV5 {
       _ProtoField.bytes(13, f13),
       _ProtoField.bytes(14, Uint8List.sublistView(query, 0, 6)),
       _ProtoField.bytes(15, nested15),
+      _ProtoField.str(16, token),
       _ProtoField.sint(17, ts),
       _ProtoField.str(20, 'none'),
-      _ProtoField.sint(21, 377),
+      _ProtoField.sint(21, HongguoV5Constants.medusaField21),
       _ProtoField.bytes(23, env),
       _ProtoField.str(
         24,
@@ -597,6 +652,11 @@ class HongguoMedusaV5 {
         _writeVarint(out, field.tag << 3);
         final zz = n < 0 ? (-n * 2 - 1) : (n * 2);
         _writeVarint(out, zz);
+      } else if (field.isFloat) {
+        _writeVarint(out, (field.tag << 3) | 5);
+        final bd = ByteData(4)
+          ..setFloat32(0, field.floatValue!, Endian.little);
+        out.add(bd.buffer.asUint8List());
       } else {
         final bytes = field.bytesValue!;
         if (bytes.isEmpty) continue;
@@ -621,26 +681,42 @@ class HongguoMedusaV5 {
 class _ProtoField {
   final int tag;
   final bool isSint;
+  final bool isFloat;
   final int? sintValue;
+  final double? floatValue;
   final Uint8List? bytesValue;
 
   const _ProtoField._({
     required this.tag,
     required this.isSint,
+    required this.isFloat,
     this.sintValue,
+    this.floatValue,
     this.bytesValue,
   });
 
   factory _ProtoField.sint(int tag, int value) =>
-      _ProtoField._(tag: tag, isSint: true, sintValue: value);
+      _ProtoField._(tag: tag, isSint: true, isFloat: false, sintValue: value);
+
+  factory _ProtoField.float32(int tag, double value) => _ProtoField._(
+        tag: tag,
+        isSint: false,
+        isFloat: true,
+        floatValue: value,
+      );
 
   factory _ProtoField.str(int tag, String value) => _ProtoField._(
         tag: tag,
         isSint: false,
+        isFloat: false,
         bytesValue: Uint8List.fromList(utf8.encode(value)),
       );
 
-  factory _ProtoField.bytes(int tag, Uint8List value) =>
-      _ProtoField._(tag: tag, isSint: false, bytesValue: value);
+  factory _ProtoField.bytes(int tag, Uint8List value) => _ProtoField._(
+        tag: tag,
+        isSint: false,
+        isFloat: false,
+        bytesValue: value,
+      );
 }
 

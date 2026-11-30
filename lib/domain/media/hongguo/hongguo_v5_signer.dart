@@ -36,6 +36,10 @@ class HongguoV5Signer {
     required String baseUrl,
     required HongguoDeviceInfo device,
     required Uint8List bodyBytes,
+    bool currentApp = false,
+    bool isGet = false,
+    Map<String, String> extraQuery = const <String, String>{},
+    String? userAgentOverride,
     int? nowMs,
     int? heliosRandom,
     int? medusaMessageRand,
@@ -44,14 +48,18 @@ class HongguoV5Signer {
   }) {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final ts = now ~/ 1000;
+    final profileDefaults = currentApp
+        ? HongguoV5Constants.v5CurrentAppQueryDefaults
+        : HongguoV5Constants.v5PlaybackQueryDefaults;
 
     final queryBase = <String, String>{
-      ...HongguoV5Constants.v5PlaybackQueryDefaults,
+      ...profileDefaults,
       'iid': device.installId,
       'cdid': device.cdid.isNotEmpty
           ? device.cdid
           : '00000000-0000-4000-8000-000000000000',
       'device_id': device.deviceId,
+      ...extraQuery,
     };
 
     for (var offset = 0; offset < 1024; offset++) {
@@ -66,7 +74,6 @@ class HongguoV5Signer {
       }
 
       final fullUrl = '$baseUrl?$queryStr';
-      final stub = md5.convert(bodyBytes).toString().toUpperCase();
       final helios = HongguoMedusaV5.genHelios(
         ts: ts,
         randomVal: heliosRandom,
@@ -77,24 +84,34 @@ class HongguoV5Signer {
         body: bodyBytes,
         ts: ts,
         deviceId: device.deviceId,
-        channel: HongguoV5Constants.v5PlaybackQueryDefaults['channel']!,
-        versionName: HongguoV5Constants.v5PlaybackQueryDefaults['version_name']!,
-        osVersion: HongguoV5Constants.v5PlaybackQueryDefaults['os_version']!,
-        deviceType: HongguoV5Constants.v5PlaybackQueryDefaults['device_type']!,
+        channel: profileDefaults['channel']!,
+        versionName: profileDefaults['version_name']!,
+        osVersion: profileDefaults['os_version']!,
+        deviceType: profileDefaults['device_type']!,
+        deviceBrand: profileDefaults['device_brand'] ?? 'HONOR',
         processNonce: device.processNonce,
         processStartedMs: device.processStartedMs,
+        clockMs: nowMs,
         messageRand: medusaMessageRand,
         nonceRand: medusaNonceRand,
         tailRand: medusaTailRand,
       );
 
+      final ua = userAgentOverride ??
+          (isGet
+              ? 'com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)'
+              : (currentApp
+                  ? HongguoV5Constants.currentAppUa
+                  : HongguoV5Constants.playerUaV5));
       final headers = <String, String>{
-        'User-Agent': HongguoV5Constants.playerUaV5,
-        'Accept': 'application/json',
+        'User-Agent': ua,
+        'Accept': isGet ? 'application/json; charset=utf-8' : 'application/json',
+        if (isGet) 'Accept-Language': 'zh-CN,zh;q=0.9',
         'Accept-Encoding': 'gzip',
-        'Content-Encoding': 'gzip',
-        'Content-Type': 'application/json; charset=utf-8',
-        'x-ss-stub': stub,
+        if (!isGet) 'Content-Encoding': 'gzip',
+        if (!isGet) 'Content-Type': 'application/json; charset=utf-8',
+        if (!isGet)
+          'x-ss-stub': md5.convert(bodyBytes).toString().toUpperCase(),
         'x-khronos': ts.toString(),
         'x-helios': helios,
         'x-medusa': medusa,

@@ -224,6 +224,49 @@ void main() {
       expect(req1.headers.containsKey('x-ladon'), isFalse);
       expect(req1.headers.containsKey('x-argus'), isFalse);
     });
+
+    test('signPlaybackV5 supports currentApp 7.4.5.32 POST and video_tab GET profiles', () {
+      final device = HongguoDeviceInfo(
+        deviceId: '7491234567890123456',
+        installId: '7491234567890129999',
+        cdid: '11111111-2222-4333-8444-555555555555',
+        processNonce: 'test_nonce_123456',
+        processStartedMs: 1799999000000,
+      );
+      final postReq = HongguoV5Signer.signPlaybackV5(
+        baseUrl: 'https://reading.snssdk.com/novel/player/multi_video_model/preload/v1',
+        device: device,
+        bodyBytes: Uint8List.fromList(utf8.encode('{"dr_scene":"preload"}')),
+        currentApp: true,
+        nowMs: 1800000000000,
+      );
+      final postUri = Uri.parse(postReq.url);
+      expect(postUri.queryParameters['version_code'], '74532');
+      expect(postUri.queryParameters['device_type'], '25053RT47C');
+      expect(postReq.headers['User-Agent'], HongguoV5Constants.currentAppUa);
+      expect(postReq.headers.containsKey('x-ss-stub'), isTrue);
+
+      final getReq = HongguoV5Signer.signPlaybackV5(
+        baseUrl: 'https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/',
+        device: device,
+        bodyBytes: Uint8List(0),
+        currentApp: true,
+        isGet: true,
+        extraQuery: const <String, String>{'video_id': '123456'},
+        nowMs: 1800000000000,
+      );
+      final getUri = Uri.parse(getReq.url);
+      expect(getUri.queryParameters['video_id'], '123456');
+      expect(
+        HongguoMedusaV5.isValidBranch(getUri.query, Uint8List(0), 1800000000),
+        isTrue,
+      );
+      expect(getReq.headers.containsKey('x-ss-stub'), isFalse);
+      expect(getReq.headers.containsKey('Content-Type'), isFalse);
+      expect(getReq.headers.containsKey('Content-Encoding'), isFalse);
+      expect(getReq.headers['x-medusa'], isNotEmpty);
+      expect(getReq.headers['x-helios'], isNotEmpty);
+    });
   });
 }
 

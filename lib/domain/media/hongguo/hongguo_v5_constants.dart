@@ -12,6 +12,7 @@ class HongguoV5Constants {
 
   static const String license = '646637794';
   static const String legacyLicense = '1588093228';
+  static const int medusaField21 = 312;
 
   static final Uint8List signKey = _hexToBytes(
     'b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d',
@@ -87,6 +88,7 @@ class HongguoV5Constants {
       'com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)';
   static const String playerUaV5 =
       'com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)';
+  static const String currentAppUa = 'okhttp/4.12.0';
 
   /// Tham số query chuẩn cho mobile v5 playback (`/novel/player/multi_video_model/player/v1`).
   static const Map<String, String> v5PlaybackQueryDefaults = <String, String>{
@@ -99,6 +101,28 @@ class HongguoV5Constants {
     'device_type': 'PGT-AN10',
     'os_version': '12',
     'update_version_code': '74332',
+  };
+
+  /// Tham số query cho App 7.4.5.32 (`/novel/player/multi_video_model/preload/v1` & `video_tab`).
+  static const Map<String, String> v5CurrentAppQueryDefaults =
+      <String, String>{
+    'aid': '8662',
+    'app_name': 'novelread',
+    'version_code': '74532',
+    'version_name': '7.4.5.32',
+    'update_version_code': '74532',
+    'manifest_version_code': '74532',
+    'os': 'android',
+    'ssmix': 'a',
+    'channel': 'update_64',
+    'device_platform': 'android',
+    'device_type': '25053RT47C',
+    'device_brand': 'Redmi',
+    'os_version': '16',
+    'os_api': '36',
+    'ac': 'wifi',
+    'language': 'zh',
+    'host_abi': 'arm64-v8a',
   };
 
   /// Tham số thiết bị v3 chuẩn từ VendorConstants.kt.

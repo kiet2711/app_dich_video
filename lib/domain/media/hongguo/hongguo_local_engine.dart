@@ -11,6 +11,7 @@ import '../../../data/repository/settings_repository.dart';
 import '../audio_extractor.dart';
 import '../hongguo_cenc_decryptor.dart';
 import '../video_cache_manager.dart';
+import 'hongguo_cloud_account_service.dart';
 import 'hongguo_codec_capabilities.dart';
 import 'hongguo_device_service.dart';
 import 'hongguo_playback_routes.dart';
@@ -128,6 +129,10 @@ class HongguoLocalEngine {
 
   static Dio get _dio => _overrideDio ?? _defaultDio;
 
+  static const String v5PreloadPath =
+      '/novel/player/multi_video_model/preload/v1';
+  static const String v5VideoTabPath =
+      '/reading/bookapi/video_tab/multi_video_model/v1/';
   static const String v5PlayerPath = '/novel/player/multi_video_model/player/v1';
   static const String v3PlayerPath = '/novel/player/multi_video_model/v1/';
   static const String directoryAllItemsPath =
@@ -151,8 +156,9 @@ class HongguoLocalEngine {
   ];
 
   static const List<String> _v5Hosts = <String>[
-    'api5-normal-hl.fqnovel.com',
     'reading.snssdk.com',
+    'api5-normal-sinfonlinea.fqnovel.com',
+    'api5-normal-hl.fqnovel.com',
     'api5-normal-sinfonlineb.fqnovel.com',
   ];
 
@@ -456,17 +462,62 @@ class HongguoLocalEngine {
     }
   }
 
+  static ({HongguoDeviceInfo device, String cookieHeader, bool hasAccount})
+      _resolvePlaybackContext(HongguoDeviceInfo baseDevice) {
+    final creds = HongguoCloudAccountService.instance.state.value.credentials;
+    if (creds != null && creds.isValid) {
+      final effDid = (creds.deviceId.isNotEmpty && creds.deviceId != '0')
+          ? creds.deviceId
+          : baseDevice.deviceId;
+      final effIid = (creds.installId.isNotEmpty && creds.installId != '0')
+          ? creds.installId
+          : baseDevice.installId;
+      final aligned = (effDid == baseDevice.deviceId &&
+              effIid == baseDevice.installId)
+          ? baseDevice
+          : baseDevice.copyWith(deviceId: effDid, installId: effIid);
+      final acctCookie = creds.cookie.trim();
+      return (
+        device: aligned,
+        cookieHeader:
+            acctCookie.isNotEmpty ? acctCookie : baseDevice.cookieHeader,
+        hasAccount: acctCookie.isNotEmpty,
+      );
+    }
+    return (
+      device: baseDevice,
+      cookieHeader: baseDevice.cookieHeader,
+      hasAccount: false,
+    );
+  }
+
+  static String _previewResponseData(dynamic raw) {
+    if (raw == null) return '<null>';
+    final text = raw is String ? raw : jsonEncode(raw);
+    if (text.isEmpty) return '<empty>';
+    return text.length > 240 ? '${text.substring(0, 240)}...' : text;
+  }
+
   static Future<Map<String, dynamic>> _fetchVideoModelWithFallbacks(
     String videoId,
   ) async {
     var device = await HongguoDeviceService.instance.getOrRegisterDevice();
+    final ctx = _resolvePlaybackContext(device);
+    debugPrint(
+      '[HongguoLocalEngine] resolve vid=$videoId did=${device.deviceId} '
+      'iid=${device.installId} hasAccount=${ctx.hasAccount}',
+    );
 
-    // 1. Mobile v5 playback (`/novel/player/multi_video_model/player/v1` với `device_level: 1`).
+    // 1. Mobile v5 playback (`preload/v1` 7.4.5.32 -> `video_tab` GET -> `player/v1`, không mang Cookie tài khoản).
     final v5Model = await _tryV5Hosts(videoId, device);
     if (v5Model != null) return v5Model;
 
     // 2. Fallback sang v3 (`/novel/player/multi_video_model/v1/`).
-    var v3Model = await _tryV3Hosts(videoId, device);
+    final v3Model = await _tryV3Hosts(
+      videoId,
+      ctx.device,
+      cookieHeader: ctx.cookieHeader,
+    );
     if (v3Model != null) return v3Model;
 
     // 3. Nếu thiết bị ẩn danh bị từ chối/chưa đăng ký, thử xoay danh tính 1 lần (có cooldown 5 phút).
@@ -477,7 +528,12 @@ class HongguoLocalEngine {
       device = await HongguoDeviceService.instance.getOrRegisterDevice();
       final retryV5 = await _tryV5Hosts(videoId, device);
       if (retryV5 != null) return retryV5;
-      final retryV3 = await _tryV3Hosts(videoId, device);
+      final retryCtx = _resolvePlaybackContext(device);
+      final retryV3 = await _tryV3Hosts(
+        videoId,
+        retryCtx.device,
+        cookieHeader: retryCtx.cookieHeader,
+      );
       if (retryV3 != null) return retryV3;
     }
 
@@ -488,10 +544,75 @@ class HongguoLocalEngine {
     String videoId,
     HongguoDeviceInfo device,
   ) async {
+    // 1a. Endpoint chính theo App 7.4.5.32 (`/novel/player/multi_video_model/preload/v1`).
+    final preloadModel = await _postV5Hosts(
+      videoId,
+      device,
+      path: v5PreloadPath,
+      hosts: _v5Hosts,
+      deviceLevel: 4,
+      drScene: 'preload',
+      currentApp: true,
+    );
+    if (preloadModel != null) return preloadModel;
+
+    // 1b. Fallback GET v5 chính thức (`/reading/bookapi/video_tab/multi_video_model/v1/`).
+    final videoTabModel = await _tryV5VideoTabHosts(videoId, device);
+    if (videoTabModel != null) return videoTabModel;
+
+    // 1c. Legacy v5 (`/novel/player/multi_video_model/player/v1`).
+    return _postV5Hosts(
+      videoId,
+      device,
+      path: v5PlayerPath,
+      hosts: const <String>[
+        'api5-normal-hl.fqnovel.com',
+        'reading.snssdk.com',
+        'api5-normal-sinfonlineb.fqnovel.com',
+      ],
+      deviceLevel: 1,
+      drScene: 'player',
+      currentApp: false,
+    );
+  }
+
+  static Map<String, dynamic>? _acceptVideoModelResponse(
+    Response<dynamic> res,
+    String videoId,
+    String endpoint, {
+    required String label,
+  }) {
+    final extracted = _extractVideoModelFromResponse(res.data, videoId);
+    if (extracted != null) {
+      HongguoPlaybackRoutes.instance.markHealthy(endpoint, byEndpoint: true);
+      return extracted;
+    }
+    debugPrint(
+      '[HongguoLocalEngine] $label ($endpoint) không có video_model: '
+      'status=${res.statusCode}, cl=${res.headers.value('content-length')}, '
+      'body=${_previewResponseData(res.data)}',
+    );
+    HongguoPlaybackRoutes.instance.markFailed(
+      endpoint,
+      cooldown: const Duration(minutes: 2),
+      byEndpoint: true,
+    );
+    return null;
+  }
+
+  static Future<Map<String, dynamic>?> _postV5Hosts(
+    String videoId,
+    HongguoDeviceInfo device, {
+    required String path,
+    required List<String> hosts,
+    required int deviceLevel,
+    required String drScene,
+    required bool currentApp,
+  }) async {
     final payload = <String, dynamic>{
-      'biz_param': const <String, dynamic>{
+      'biz_param': <String, dynamic>{
         'detail_page_version': 0,
-        'device_level': 1,
+        'device_level': deviceLevel,
         'disable_digg_stat': false,
         'disable_video_relate_book': false,
         'need_all_video_definition': true,
@@ -503,14 +624,14 @@ class HongguoLocalEngine {
       'mixed_video_id_map': <String, List<String>>{
         '1004': <String>[videoId],
       },
-      'dr_scene': 'player',
+      'dr_scene': drScene,
     };
     final gzBytes = Uint8List.fromList(
       gzip.encode(utf8.encode(jsonEncode(payload))),
     );
 
     final orderedHosts = HongguoPlaybackRoutes.instance.orderUrls(
-      _v5Hosts.map((h) => 'https://$h$v5PlayerPath').toList(growable: false),
+      hosts.map((h) => 'https://$h$path').toList(growable: false),
       byEndpoint: true,
     );
 
@@ -520,6 +641,7 @@ class HongguoLocalEngine {
           baseUrl: endpoint,
           device: device,
           bodyBytes: gzBytes,
+          currentApp: currentApp,
         );
         final res = await _dio.post<dynamic>(
           signed.url,
@@ -532,22 +654,72 @@ class HongguoLocalEngine {
             responseType: ResponseType.json,
           ),
         );
-        final extracted = _extractVideoModelFromResponse(res.data, videoId);
-        if (extracted != null) {
-          HongguoPlaybackRoutes.instance.markHealthy(
-            endpoint,
-            byEndpoint: true,
-          );
-          return extracted;
-        }
-        HongguoPlaybackRoutes.instance.markFailed(
+        final accepted = _acceptVideoModelResponse(
+          res,
+          videoId,
           endpoint,
-          cooldown: const Duration(minutes: 2),
-          byEndpoint: true,
+          label: 'v5',
         );
+        if (accepted != null) return accepted;
       } catch (e) {
         HongguoPlaybackRoutes.instance.markFailed(endpoint, byEndpoint: true);
-        debugPrint('[HongguoLocalEngine] v5 host ($endpoint) lỗi: $e');
+        debugPrint('[HongguoLocalEngine] v5 ($endpoint) lỗi: $e');
+      }
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>?> _tryV5VideoTabHosts(
+    String videoId,
+    HongguoDeviceInfo device,
+  ) async {
+    final orderedHosts = HongguoPlaybackRoutes.instance.orderUrls(
+      const <String>[
+        'api5-normal-sinfonlinea.fqnovel.com',
+        'reading.snssdk.com',
+        'api5-normal-hl.fqnovel.com',
+        'api5-normal-sinfonlineb.fqnovel.com',
+      ].map((h) => 'https://$h$v5VideoTabPath').toList(growable: false),
+      byEndpoint: true,
+    );
+
+    for (final endpoint in orderedHosts) {
+      try {
+        final signed = HongguoV5Signer.signPlaybackV5(
+          baseUrl: endpoint,
+          device: device,
+          bodyBytes: Uint8List(0),
+          currentApp: true,
+          isGet: true,
+          extraQuery: <String, String>{
+            'video_id': videoId,
+            'video_id_type': '0',
+            'device_level': '1',
+            'need_all_video_definition': '1',
+            'need_mp4_align': '0',
+            'use_os_player': '0',
+            'video_platform': '1024',
+            'source': '0',
+            'from_video_id': '',
+          },
+        );
+        final res = await _dio.get<dynamic>(
+          signed.url,
+          options: Options(
+            headers: signed.headers,
+            responseType: ResponseType.json,
+          ),
+        );
+        final accepted = _acceptVideoModelResponse(
+          res,
+          videoId,
+          endpoint,
+          label: 'v5 video_tab',
+        );
+        if (accepted != null) return accepted;
+      } catch (e) {
+        HongguoPlaybackRoutes.instance.markFailed(endpoint, byEndpoint: true);
+        debugPrint('[HongguoLocalEngine] v5 video_tab ($endpoint) lỗi: $e');
       }
     }
     return null;
@@ -555,8 +727,10 @@ class HongguoLocalEngine {
 
   static Future<Map<String, dynamic>?> _tryV3Hosts(
     String videoId,
-    HongguoDeviceInfo device,
-  ) async {
+    HongguoDeviceInfo device, {
+    String? cookieHeader,
+  }) async {
+    final effectiveCookie = cookieHeader ?? device.cookieHeader;
     final payload = <String, dynamic>{
       'biz_param': const <String, dynamic>{
         'detail_page_version': 0,
@@ -594,29 +768,24 @@ class HongguoLocalEngine {
         );
         final res = await _dio.post<dynamic>(
           signed.signedUrl,
-          data: signed.bodyBytes,
+          data: Stream<List<int>>.fromIterable(<List<int>>[signed.bodyBytes]),
           options: Options(
             headers: <String, dynamic>{
               ...signed.headers,
               'Accept-Encoding': 'gzip',
-              if (device.cookieHeader.isNotEmpty) 'cookie': device.cookieHeader,
+              if (effectiveCookie.isNotEmpty) 'cookie': effectiveCookie,
+              Headers.contentLengthHeader: signed.bodyBytes.length,
             },
             responseType: ResponseType.json,
           ),
         );
-        final extracted = _extractVideoModelFromResponse(res.data, videoId);
-        if (extracted != null) {
-          HongguoPlaybackRoutes.instance.markHealthy(
-            endpoint,
-            byEndpoint: true,
-          );
-          return extracted;
-        }
-        HongguoPlaybackRoutes.instance.markFailed(
+        final accepted = _acceptVideoModelResponse(
+          res,
+          videoId,
           endpoint,
-          cooldown: const Duration(minutes: 2),
-          byEndpoint: true,
+          label: 'v3 host',
         );
+        if (accepted != null) return accepted;
       } catch (e) {
         HongguoPlaybackRoutes.instance.markFailed(endpoint, byEndpoint: true);
         debugPrint('[HongguoLocalEngine] v3 host ($endpoint) lỗi: $e');
@@ -794,7 +963,11 @@ class HongguoLocalEngine {
     final data = root['data'];
     if (data is! Map) return null;
 
-    final entries = data['1004'] is Map ? data['1004'] as Map : data;
+    final entries = data['1004'] is Map
+        ? data['1004'] as Map
+        : (data['video_model_data'] is Map
+            ? data['video_model_data'] as Map
+            : data);
     final entry = entries[videoId];
     if (entry is! Map) return null;
 
