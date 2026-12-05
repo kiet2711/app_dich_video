@@ -6,6 +6,7 @@ import '../../data/repository/settings_repository.dart';
 import '../../domain/media/hongguo/hongguo_codec_capabilities.dart';
 import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
+import 'hongguo_resolver_mode_selector.dart';
 
 class HongguoSettingsSheet extends StatefulWidget {
   const HongguoSettingsSheet({super.key});
@@ -111,7 +112,6 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
   Widget build(BuildContext context) {
     final palette = AppThemePalette.of(context);
     final accent = palette.accentFor(AppTabId.hongguo);
-    final secondary = palette.secondaryFor(AppTabId.hongguo);
     final hasGradient = palette.backgroundGradientFor(AppTabId.hongguo) != null;
     final cardBg = hasGradient ? palette.surface : palette.surfaceAlt;
     final cardShadows = hasGradient ? palette.cardShadows : const <BoxShadow>[];
@@ -207,75 +207,21 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                         letterSpacing: 0.4,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Tự động kết hợp nguồn web, chữ ký thiết bị tạm và fallback giữa Local & Cloud.',
-                      style: TextStyle(
-                        color: palette.textSecondary,
-                        fontSize: 12,
-                        height: 1.35,
-                      ),
-                    ),
                     const SizedBox(height: 8),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: cardBg,
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color:
-                              (_videoResolverEngine == 'local'
-                                      ? accent
-                                      : secondary)
-                                  .withValues(alpha: 0.8),
-                          width: 1.4,
-                        ),
+                        border: Border.all(color: palette.border, width: 1.2),
                         boxShadow: cardShadows,
                       ),
-                      child: SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        secondary: Icon(
-                          _videoResolverEngine == 'local'
-                              ? Icons.phone_android_rounded
-                              : Icons.cloud_rounded,
-                          color: _videoResolverEngine == 'local'
-                              ? accent
-                              : secondary,
-                        ),
-                        title: Text(
-                          _videoResolverEngine == 'local'
-                              ? 'Local trên điện thoại'
-                              : 'Hugging Face Space',
-                          style: TextStyle(
-                            color: palette.textPrimary,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13.5,
-                          ),
-                        ),
-                        subtitle: Text(
-                          _videoResolverEngine == 'local'
-                              ? 'Tự ký request ByteDance, tải và giải mã CENC ngay trên máy.'
-                              : 'Gửi Video ID đến server Hugging Face để xử lý.',
-                          style: TextStyle(
-                            color: palette.textSecondary,
-                            fontSize: 12,
-                            height: 1.3,
-                          ),
-                        ),
-                        value: _videoResolverEngine == 'hf',
-                        activeThumbColor: Colors.white,
-                        activeTrackColor: secondary,
-                        inactiveThumbColor: palette.isDark
-                            ? const Color(0xFFCBD5E1)
-                            : Colors.white,
-                        inactiveTrackColor: palette.isDark
-                            ? const Color(0xFF334155)
-                            : const Color(0xFFCBD5E1),
-                        onChanged: (useHf) {
-                          HapticFeedback.selectionClick();
+                      child: HongguoResolverModeSelector(
+                        value: _videoResolverEngine,
+                        title: 'Chế độ lấy link & giải mã',
+                        onChanged: (mode) {
                           setState(() {
-                            _videoResolverEngine = useHf ? 'hf' : 'local';
+                            _videoResolverEngine = mode;
                           });
                           _persistSettings();
                         },

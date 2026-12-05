@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../data/repository/settings_repository.dart';
 import 'network_header_helper.dart';
+import 'hongguo_cenc_decryptor.dart';
 import 'hongguo/hongguo_local_engine.dart';
 import 'video_cache_manager.dart';
 
@@ -910,7 +912,138 @@ class HongguoResolver {
   /// URL Server API trên Hugging Face Spaces (sử dụng Sixgod signing engine)
   static const String hfApiBase = 'https://kietno1-hongqua.hf.space';
 
-  /// Giải mã video qua Hugging Face Cloud Resolver
+  /// Lấy chỉ đường link CDN + contentKey + ladder từ HF `/api/play_info` (không tải MP4 lên HF).
+  Future<HongguoVideoInfo> resolveVideoInfoFromHfApi(
+    String vid, {
+    String? preferredQuality,
+    bool preferLowest = false,
+    bool forceH264 = false,
+    Set<String> excludedRenditionKeys = const <String>{},
+  }) async {
+    final cleanVid = vid.trim();
+    if (cleanVid.isEmpty) {
+      throw ArgumentError('video_id không được rỗng');
+    }
+    debugPrint(
+      '[HongguoResolver] 🌐 HF+Local: gọi /api/play_info cho $cleanVid...',
+    );
+    final res = await dio.get<dynamic>(
+      '$hfApiBase/api/play_info',
+      queryParameters: <String, dynamic>{'video_id': cleanVid},
+      options: Options(
+        receiveTimeout: const Duration(seconds: 25),
+        sendTimeout: const Duration(seconds: 10),
+        responseType: ResponseType.json,
+      ),
+    );
+    dynamic body = res.data;
+    if (body is String && body.trim().isNotEmpty) {
+      body = jsonDecode(body);
+    }
+    if (body is! Map) {
+      throw StateError('Server HF /api/play_info trả về dữ liệu không hợp lệ');
+    }
+    final map = Map<String, dynamic>.from(body);
+    if ((map['code'] ?? -1) != 0) {
+      throw StateError(
+        map['detail']?.toString() ?? 'Server HF báo lỗi /api/play_info',
+      );
+    }
+    return HongguoLocalEngine.buildVideoInfoFromPlayInfoMap(
+      cleanVid,
+      map,
+      preferredQuality: preferredQuality,
+      preferLowest: preferLowest,
+      forceH264: forceH264,
+      excludedRenditionKeys: excludedRenditionKeys,
+    );
+  }
+
+  /// Tải MP4 đã giải mã từ HF (`get_play_url` / `/api/stream`) lưu trực tiếp vào cache offline.
+  Future<String> downloadFromHfToCache({
+    required String seriesId,
+    required String vid,
+    int episodeIndex = 1,
+    void Function(double progress, String status)? onProgress,
+    bool forceRedownload = false,
+  }) async {
+    if (!forceRedownload) {
+      final cached = await VideoCacheManager.findCachedFile(
+        url: 'hongguo://$vid',
+        seriesId: seriesId,
+        episodeIndex: episodeIndex,
+      );
+      if (cached != null && cached.existsSync() && cached.lengthSync() > 1000) {
+        return cached.path;
+      }
+    }
+
+    onProgress?.call(0.05, 'HF đang chuẩn bị & giải mã Tập $episodeIndex...');
+    String? hfUrl;
+    try {
+      hfUrl = await _resolveFromHfApi(vid);
+    } catch (_) {
+      hfUrl = '$hfApiBase/api/stream?video_id=${Uri.encodeComponent(vid)}';
+    }
+    hfUrl = (hfUrl != null && hfUrl.startsWith('http'))
+        ? hfUrl
+        : '$hfApiBase/api/stream?video_id=${Uri.encodeComponent(vid)}';
+
+    final targetFile = await VideoCacheManager.getCachedVideoFile(
+      url: hfUrl,
+      seriesId: seriesId,
+      episodeIndex: episodeIndex,
+    );
+    final tempFile = File('${targetFile.path}.part');
+    if (await tempFile.exists()) {
+      try {
+        await tempFile.delete();
+      } catch (_) {}
+    }
+
+    try {
+      await dio.download(
+        hfUrl,
+        tempFile.path,
+        options: Options(
+          receiveTimeout: const Duration(minutes: 4),
+          sendTimeout: const Duration(seconds: 20),
+        ),
+        onReceiveProgress: (received, total) {
+          if (total > 0) {
+            final ratio = (received / total).clamp(0.0, 1.0);
+            onProgress?.call(
+              0.1 + ratio * 0.9,
+              'Đang tải offline Tập $episodeIndex từ HF: ${(ratio * 100).toInt()}%',
+            );
+          }
+        },
+      );
+      if (!await tempFile.exists() || await tempFile.length() <= 10000) {
+        throw StateError('File tải từ HF rỗng hoặc quá nhỏ');
+      }
+      if (await HongguoCencDecryptor.isCorruptedMp4File(tempFile)) {
+        throw const FormatException('File MP4 tải từ HF bị lỗi cấu trúc');
+      }
+      if (await targetFile.exists()) {
+        try {
+          await targetFile.delete();
+        } catch (_) {}
+      }
+      await tempFile.rename(targetFile.path);
+      await VideoCacheManager.pruneCacheIfNeeded();
+      return targetFile.path;
+    } catch (e) {
+      if (await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
+
+  /// Giải mã video qua Hugging Face Cloud Resolver (Gradio get_play_url)
   Future<String?> _resolveFromHfApi(String vid) async {
     try {
       debugPrint(
@@ -1085,7 +1218,7 @@ class HongguoResolver {
       } catch (_) {}
     }
 
-    // 4. Giải mã qua Engine (Local Engine hoặc Hugging Face Space với cơ chế tự động Fallback chéo)
+    // 4. Giải mã đúng theo chế độ đã chọn (Local / HF+Local / HF) — không tự ý fallback gây trễ.
     if (actualVid.isNotEmpty) {
       final settings = await SettingsRepository.getInstance();
       // hfOnly is used by prefetch warm-up. It must never start several
@@ -1094,71 +1227,41 @@ class HongguoResolver {
           ? 'hf'
           : settings.hongguoVideoResolverEngine;
       debugPrint(
-        '[HongguoResolver] ⚡ Bắt đầu giải mã tập $episodeIndex (vid: $actualVid) với Engine: $preferredEngine',
+        '[HongguoResolver] ⚡ Chế độ $preferredEngine cho tập $episodeIndex (vid: $actualVid)',
       );
 
-      // Thử engine ưu tiên trước
-      if (preferredEngine == 'local') {
-        try {
-          return await HongguoLocalEngine.resolveAndGetPlayableUrl(
-            seriesId,
-            actualVid,
-            episodeIndex: episodeIndex,
-            onProgress: (p) => onProgress?.call(
-              p,
-              'Đang tải & giải mã VIP tập $episodeIndex: ${(p * 100).toInt()}%',
-            ),
-          );
-        } catch (localError) {
-          debugPrint(
-            '[HongguoResolver] ⚠️ Local Engine lỗi: $localError -> Chuyển sang fallback Hugging Face Space...',
-          );
-          try {
-            final hfUrl = await _resolveFromHfApi(actualVid);
-            if (hfUrl != null && hfUrl.isNotEmpty) return hfUrl;
-          } catch (hfErr) {
-            debugPrint(
-              '[HongguoResolver] ❌ Fallback Hugging Face cũng gặp lỗi: $hfErr',
-            );
-          }
-          throw StateError(
-            'Không thể giải mã video tập $episodeIndex qua Local Engine lẫn Hugging Face.',
-          );
-        }
-      } else {
-        try {
-          final hfUrl = await _resolveFromHfApi(actualVid);
-          if (hfUrl != null && hfUrl.isNotEmpty) return hfUrl;
-        } catch (hfError) {
-          debugPrint(
-            '[HongguoResolver] ⚠️ Hugging Face lỗi: $hfError -> Chuyển sang fallback Local Engine...',
-          );
-          if (hfOnly) rethrow;
-        }
-        if (hfOnly) {
-          throw StateError(
-            'Hugging Face không trả về video tập $episodeIndex.',
-          );
-        }
-        try {
-          return await HongguoLocalEngine.resolveAndGetPlayableUrl(
-            seriesId,
-            actualVid,
-            episodeIndex: episodeIndex,
-            onProgress: (p) => onProgress?.call(
-              p,
-              'Đang tải & giải mã VIP tập $episodeIndex: ${(p * 100).toInt()}%',
-            ),
-          );
-        } catch (localErr) {
-          debugPrint(
-            '[HongguoResolver] ❌ Fallback Local Engine cũng gặp lỗi: $localErr',
-          );
-          throw StateError(
-            'Không thể giải mã video tập $episodeIndex qua Hugging Face lẫn Local Engine.',
-          );
-        }
+      if (preferredEngine == 'hf') {
+        return await downloadFromHfToCache(
+          seriesId: seriesId,
+          vid: actualVid,
+          episodeIndex: episodeIndex,
+          onProgress: onProgress,
+        );
       }
+
+      if (preferredEngine == 'hf_local') {
+        final info = await resolveVideoInfoFromHfApi(actualVid);
+        return await HongguoLocalEngine.downloadVideoInfoToCache(
+          seriesId: seriesId,
+          vid: actualVid,
+          info: info,
+          episodeIndex: episodeIndex,
+          onProgress: (p) => onProgress?.call(
+            p,
+            'HF+Local đang giải mã tập $episodeIndex: ${(p * 100).toInt()}%',
+          ),
+        );
+      }
+
+      return await HongguoLocalEngine.resolveAndGetPlayableUrl(
+        seriesId,
+        actualVid,
+        episodeIndex: episodeIndex,
+        onProgress: (p) => onProgress?.call(
+          p,
+          'Đang tải & giải mã VIP tập $episodeIndex: ${(p * 100).toInt()}%',
+        ),
+      );
     }
 
     if (episodeIndex > 1) {

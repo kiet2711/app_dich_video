@@ -323,13 +323,147 @@ class HongguoLocalEngine {
       throw StateError('Không tìm thấy luồng video khả dụng cho $cleanVideoId');
     }
 
+    return _selectVideoInfoFromRenditions(
+      cleanVideoId,
+      renditions,
+      durationMs: durationMs,
+      preferredQuality: quality,
+      support: effectiveSupport,
+      excludedRenditionKeys: excludedRenditionKeys,
+    );
+  }
+
+  /// Chuyển JSON phản hồi từ HF `GET /api/play_info` thành [HongguoVideoInfo] kèm ladder đầy đủ.
+  static Future<HongguoVideoInfo> buildVideoInfoFromPlayInfoMap(
+    String videoId,
+    Map<String, dynamic> payload, {
+    String? preferredQuality,
+    bool preferLowest = false,
+    bool forceH264 = false,
+    Set<String> excludedRenditionKeys = const <String>{},
+  }) async {
+    final cleanVideoId = videoId.trim();
+    if (cleanVideoId.isEmpty) {
+      throw ArgumentError('video_id không được rỗng');
+    }
+
+    final quality = preferLowest
+        ? '360'
+        : (preferredQuality ?? await _readPreferredQuality());
+    final hardwareSupport = await HongguoCodecCapabilities.instance
+        .getHardwareSupport();
+    final effectiveSupport = forceH264
+        ? HongguoCodecSupport(
+            avcSupported: hardwareSupport.avcSupported,
+            hevcSupported: false,
+          )
+        : hardwareSupport;
+
+    final durationMs = normalizeDurationMs(payload['duration']);
+    if (durationMs > 0) {
+      rememberDurationMs(cleanVideoId, durationMs);
+    }
+
+    final rawVariants = payload['variants'];
+    final grouped = <String, _GroupedVariantBuilder>{};
+    if (rawVariants is List) {
+      for (final raw in rawVariants) {
+        if (raw is! Map) continue;
+        final mainUrl = (raw['real_main_url'] ?? '').toString().trim();
+        final backupUrl = (raw['backup_url'] ?? '').toString().trim();
+        if (mainUrl.isEmpty && backupUrl.isEmpty) continue;
+        final contentKey = (raw['content_key'] ?? '').toString().trim();
+        final codec = (raw['codec'] ?? 'h264').toString().trim();
+        final def =
+            (raw['definition'] ?? raw['quality'] ?? 'HD').toString().trim();
+        final groupKey = '$def|$codec|$contentKey';
+        final entry = grouped.putIfAbsent(
+          groupKey,
+          () => _GroupedVariantBuilder(
+            definition: def,
+            codec: codec,
+            contentKeyHex: contentKey,
+            spadeA: (raw['spade_a'] ?? '').toString().trim(),
+            width: _parseIntField(raw['width']),
+            height: _parseIntField(raw['height']),
+            bitrate: _parseIntField(raw['bitrate']),
+            fps: _parseIntField(raw['fps']),
+            sizeBytes: _parseIntField(raw['size_bytes']),
+          ),
+        );
+        if (mainUrl.isNotEmpty) entry.addUrl(mainUrl);
+        if (backupUrl.isNotEmpty) entry.addUrl(backupUrl);
+      }
+    }
+
+    final renditions = <HongguoRendition>[
+      for (final g in grouped.values)
+        if (g.urls.isNotEmpty)
+          HongguoRendition(
+            vid: cleanVideoId,
+            definition: g.definition,
+            codec: g.codec,
+            mainUrl: g.urls.first,
+            backupUrl: g.urls.length > 1 ? g.urls[1] : '',
+            spadeA: g.spadeA,
+            contentKeyHex: g.contentKeyHex,
+            width: g.width,
+            height: g.height,
+            bitrate: g.bitrate,
+            fps: g.fps,
+            sizeBytes: g.sizeBytes,
+            isDrmProtected: g.contentKeyHex.isNotEmpty,
+          ),
+    ];
+
+    if (renditions.isEmpty) {
+      final topMain = (payload['real_main_url'] ?? '').toString().trim();
+      final topBackup = (payload['real_backup_url'] ?? '').toString().trim();
+      final topKey = (payload['content_key'] ?? '').toString().trim();
+      if (topMain.isNotEmpty) {
+        renditions.add(
+          HongguoRendition(
+            vid: cleanVideoId,
+            definition: (payload['quality'] ?? '1080p').toString().trim(),
+            codec: (payload['codec'] ?? 'h264').toString().trim(),
+            mainUrl: topMain,
+            backupUrl: topBackup,
+            contentKeyHex: topKey,
+            isDrmProtected: topKey.isNotEmpty,
+          ),
+        );
+      }
+    }
+
+    if (renditions.isEmpty) {
+      throw StateError('HF play_info không có luồng hợp lệ cho $cleanVideoId');
+    }
+
+    return _selectVideoInfoFromRenditions(
+      cleanVideoId,
+      renditions,
+      durationMs: durationMs,
+      preferredQuality: quality,
+      support: effectiveSupport,
+      excludedRenditionKeys: excludedRenditionKeys,
+    );
+  }
+
+  static HongguoVideoInfo _selectVideoInfoFromRenditions(
+    String cleanVideoId,
+    List<HongguoRendition> renditions, {
+    required int durationMs,
+    required String preferredQuality,
+    required HongguoCodecSupport support,
+    Set<String> excludedRenditionKeys = const <String>{},
+  }) {
     final ladder = HongguoStreamLadder(
       renditions: renditions,
       durationMs: durationMs,
     );
     final selected = ladder.selectBest(
-      preferredQuality: quality,
-      hardwareSupport: effectiveSupport,
+      preferredQuality: preferredQuality,
+      hardwareSupport: support,
       lessons: HongguoCodecCapabilities.instance.lessons,
       excludedKeys: excludedRenditionKeys,
     );
@@ -347,7 +481,7 @@ class HongguoLocalEngine {
       contentKeyHex: selected.contentKeyHex,
       spadeA: selected.spadeA,
       durationMs: durationMs,
-      preferredQuality: quality,
+      preferredQuality: preferredQuality,
       ladder: ladder,
       selectedRendition: selected,
       candidateUrls: orderedUrls,
@@ -375,7 +509,7 @@ class HongguoLocalEngine {
       }
     }
 
-    var info = await resolveVideoInfo(
+    final info = await resolveVideoInfo(
       vid,
       preferredQuality: preferredQuality,
       forceH264: forceH264,
@@ -385,21 +519,39 @@ class HongguoLocalEngine {
       return info.realMainUrl;
     }
 
+    return downloadVideoInfoToCache(
+      seriesId: seriesId,
+      vid: vid,
+      info: info,
+      episodeIndex: episodeIndex,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Tải & giải mã CDN stream từ [HongguoVideoInfo] (dùng chung cho Local và HF+Local).
+  static Future<String> downloadVideoInfoToCache({
+    required String seriesId,
+    required String vid,
+    required HongguoVideoInfo info,
+    int episodeIndex = 1,
+    Function(double)? onProgress,
+  }) async {
     final targetFile = await VideoCacheManager.getCachedVideoFile(
       url: info.realMainUrl,
       seriesId: seriesId,
       episodeIndex: episodeIndex,
     );
 
+    var currentInfo = info;
     final excludedKeys = <String>{};
     Object? lastError;
 
     for (var downgradeAttempt = 0; downgradeAttempt < 3; downgradeAttempt++) {
-      final contentKey = info.isDrmProtected
-          ? Uint8List.fromList(hex.decode(info.contentKeyHex))
+      final contentKey = currentInfo.isDrmProtected
+          ? Uint8List.fromList(hex.decode(currentInfo.contentKeyHex))
           : null;
 
-      for (final candidateUrl in info.orderedUrls) {
+      for (final candidateUrl in currentInfo.orderedUrls) {
         final remote = HongguoRemoteVideo(
           url: candidateUrl,
           contentKey: contentKey,
@@ -432,20 +584,24 @@ class HongguoLocalEngine {
         }
       }
 
-      final curRendition = info.selectedRendition;
-      if (curRendition == null || info.ladder == null) break;
+      final curRendition = currentInfo.selectedRendition;
+      if (curRendition == null || currentInfo.ladder == null) break;
       excludedKeys.add(curRendition.uniqueKey);
       final support = await HongguoCodecCapabilities.instance
           .getHardwareSupport();
-      final next = info.ladder!.selectDowngrade(
+      final next = currentInfo.ladder!.selectDowngrade(
         curRendition,
         hardwareSupport: support,
         lessons: HongguoCodecCapabilities.instance.lessons,
         excludedKeys: excludedKeys,
       );
       if (next == null) break;
-      info = info.downgradeWith(next, preferredQuality: info.preferredQuality) ??
-          info;
+      currentInfo =
+          currentInfo.downgradeWith(
+            next,
+            preferredQuality: currentInfo.preferredQuality,
+          ) ??
+          currentInfo;
     }
 
     throw lastError ??
@@ -1252,5 +1408,36 @@ class HongguoLocalEngine {
       lessons: HongguoCodecCapabilities.instance.lessons,
       excludedKeys: excludedKeys,
     );
+  }
+}
+
+class _GroupedVariantBuilder {
+  final String definition;
+  final String codec;
+  final String contentKeyHex;
+  final String spadeA;
+  final int width;
+  final int height;
+  final int bitrate;
+  final int fps;
+  final int sizeBytes;
+  final List<String> urls = <String>[];
+
+  _GroupedVariantBuilder({
+    required this.definition,
+    required this.codec,
+    required this.contentKeyHex,
+    this.spadeA = '',
+    this.width = 0,
+    this.height = 0,
+    this.bitrate = 0,
+    this.fps = 0,
+    this.sizeBytes = 0,
+  });
+
+  void addUrl(String url) {
+    if (url.isNotEmpty && !urls.contains(url)) {
+      urls.add(url);
+    }
   }
 }

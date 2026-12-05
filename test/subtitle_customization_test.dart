@@ -48,9 +48,12 @@ void main() {
     });
 
     test(
-      'Hongguo video resolver switches exclusively between local and HF',
+      'Hongguo video resolver switches exclusively among local, hf_local and hf',
       () {
         expect(settings.hongguoVideoResolverEngine, equals('local'));
+
+        settings.hongguoVideoResolverEngine = 'hf_local';
+        expect(settings.hongguoVideoResolverEngine, equals('hf_local'));
 
         settings.hongguoVideoResolverEngine = 'hf';
         expect(settings.hongguoVideoResolverEngine, equals('hf'));

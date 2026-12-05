@@ -33,6 +33,7 @@ import '../../../domain/media/hongguo/hongguo_remote_video.dart';
 import '../../../domain/media/hongguo/hongguo_similar_engine.dart';
 import '../../../domain/media/hongguo/hongguo_stream_proxy_server.dart';
 import '../hongguo_related_sheet.dart';
+import '../hongguo_resolver_mode_selector.dart';
 import '../../../domain/media/hongguo_resolver.dart';
 import '../../../domain/media/multi_thread_downloader.dart';
 import '../../../domain/media/network_header_helper.dart';
@@ -60,6 +61,9 @@ bool resolveHongguoFeedAutoNextOnBootstrap({
   required bool persistedSetting,
 }) => isDramaEpisodeMode && persistedSetting;
 
+/// Hành động tự động bật phụ đề/lồng tiếng ngay khi mở Feed từ trang chi tiết phim.
+enum HongguoFeedInitialAction { none, vietsub, dubbing }
+
 /// Màn hình lướt video ngắn Hồng Quả dạng Shorts / TikTok Feed
 /// Thiết kế chuẩn 90% giao diện gốc ByteDance / Douyin Short Drama:
 /// - Hai chế độ liền mạch: Lướt khám phá (Discover Feed) và Xem trọn bộ (Drama Episode Mode)
@@ -70,15 +74,19 @@ class HongguoFeedScreen extends StatefulWidget {
   final HongguoDramaDetail? initialDrama;
   final int initialEpisodeIndex;
   final int? initialPositionMs;
+  final HongguoFeedInitialAction initialTranslationAction;
   final List<HongguoDramaItem>? discoverDramas;
   @visibleForTesting
   final bool enablePlayer;
+  @visibleForTesting
+  static bool? testOverrideEnablePlayer;
 
   const HongguoFeedScreen({
     super.key,
     this.initialDrama,
     this.initialEpisodeIndex = 1,
     this.initialPositionMs,
+    this.initialTranslationAction = HongguoFeedInitialAction.none,
     this.discoverDramas,
     this.enablePlayer = true,
   });
@@ -91,6 +99,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final HongguoResolver _resolver = HongguoResolver();
   late PageController _pageController;
+
+  bool get _effectiveEnablePlayer =>
+      HongguoFeedScreen.testOverrideEnablePlayer ?? widget.enablePlayer;
 
   // Danh sách các trang hiện đang hiển thị
   final List<FeedDramaPageItem> _feedItems = [];
@@ -235,6 +246,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
   // Cấu hình ứng dụng và phụ đề
   SettingsRepository? _settings;
+  String _resolverEngine = 'local';
 
   // Quản lý Phụ đề & Lồng tiếng trực tiếp trên Feed (Key là duy nhất: {seriesId}_ep{episodeIndex})
   final Map<String, SubtitleDocument> _episodeDocuments = {};
@@ -302,7 +314,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         : null;
     _initFeedData();
     _pageController = PageController(initialPage: _currentIndex);
-    if (widget.enablePlayer) {
+    if (_effectiveEnablePlayer) {
       _activeController = AppPlayerController(bufferSizeMb: 32);
       _listenToPlayerStreams();
       _startStallWatchdog();
@@ -579,6 +591,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       _showSimilarBtnOutside = settings.hongguoFeedShowSimilarButton;
       _showHideBtnOutside = settings.hongguoFeedShowHideButton;
       _preferredQuality = settings.hongguoPreferredQuality;
+      _resolverEngine = settings.hongguoVideoResolverEngine;
       _playbackSpeed = settings.hongguoPlaybackSpeed;
       _liveTranslator?.dispose();
       _liveTranslator = _createLiveTranslator(settings);
@@ -634,6 +647,21 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     }
     _prefetchAdjacentTranslations(_currentIndex);
     await _activatePage(_currentIndex);
+    if (_effectiveEnablePlayer &&
+        mounted &&
+        widget.initialTranslationAction != HongguoFeedInitialAction.none &&
+        _feedItems.isNotEmpty &&
+        _currentIndex >= 0 &&
+        _currentIndex < _feedItems.length) {
+      final wantDubbing =
+          widget.initialTranslationAction == HongguoFeedInitialAction.dubbing;
+      unawaited(
+        _translateCurrentEpisode(
+          enableTts: wantDubbing,
+          forceEnableSubtitles: !wantDubbing,
+        ),
+      );
+    }
   }
 
   String _displayTitleFor(HongguoDramaDetail detail) {
@@ -1431,7 +1459,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     if (!mounted || index < 0 || index >= _feedItems.length) return;
 
     final requestedMediaKey = _mediaKey(_feedItems[index]);
-    if (!widget.enablePlayer) {
+    if (!_effectiveEnablePlayer) {
       _activePageIndex = index;
       _activeMediaKey = requestedMediaKey;
       _isLoadingVideo = false;
@@ -1678,6 +1706,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       }
       await _activeController!.player.setRate(_playbackSpeed);
       await _activeController!.player.play();
+      _scheduleAutoDeleteWatchedEpisodes(item);
 
       if (!_isActivationCurrent(
         requestId: requestId,
@@ -1750,7 +1779,84 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     }
   }
 
-  /// Phân giải nguồn phát trực tiếp: Link CDN ByteDance + CENC Decryption Key (Giải mã phần cứng qua FFmpeg Native)
+  Future<void> _onResolverEngineChanged(String newMode) async {
+    final normalized = SettingsRepository.normalizeHongguoResolverEngine(
+      newMode,
+    );
+    final prevMode = _resolverEngine;
+    if (mounted) {
+      setState(() {
+        _resolverEngine = normalized;
+      });
+    } else {
+      _resolverEngine = normalized;
+    }
+    final settings = _settings ?? await SettingsRepository.getInstance();
+    _settings = settings;
+    settings.hongguoVideoResolverEngine = normalized;
+    if (normalized == prevMode) return;
+
+    _preloadedSources.clear();
+    if (mounted && _currentIndex >= 0 && _currentIndex < _feedItems.length) {
+      await _activatePage(_currentIndex, forceReload: true);
+    }
+  }
+
+  Future<HongguoVideoInfo> _resolveVideoInfoByEngine(
+    String vid, {
+    String? preferredQuality,
+    bool preferLowest = false,
+    Set<String> excludedRenditionKeys = const <String>{},
+  }) {
+    if (_resolverEngine == 'hf_local') {
+      return _resolver.resolveVideoInfoFromHfApi(
+        vid,
+        preferredQuality: preferredQuality,
+        preferLowest: preferLowest,
+        excludedRenditionKeys: excludedRenditionKeys,
+      );
+    }
+    return HongguoLocalEngine.resolveVideoInfo(
+      vid,
+      preferredQuality: preferredQuality,
+      preferLowest: preferLowest,
+      excludedRenditionKeys: excludedRenditionKeys,
+    );
+  }
+
+  void _scheduleAutoDeleteWatchedEpisodes(FeedDramaPageItem item) {
+    if (!_isDramaEpisodeMode) return;
+    if (_settings?.hongguoAutoDeleteWatched != true) return;
+    final seriesId = item.detail.seriesId.trim();
+    if (seriesId.isEmpty || item.episodeIndex <= 3) return;
+    final maxEpToDelete = item.episodeIndex - 3;
+    unawaited(
+      HistoryRepository.getInstance()
+          .then(
+            (historyRepo) => historyRepo.autoDeleteWatchedHongguoEpisodes(
+              seriesId: seriesId,
+              maxEpisodeIndex: maxEpToDelete,
+              seriesTitle: item.detail.title,
+              onEpisodeDeleted: (ep) {
+                _preloadedSources.removeWhere(
+                  (_, src) =>
+                      src.seriesId == seriesId && src.episodeIndex == ep,
+                );
+                _episodeDocuments.remove('${seriesId}_ep$ep');
+              },
+            ),
+          )
+          .catchError((Object e) {
+            debugPrint('[HongguoFeed] Lỗi autoDeleteWatched: $e');
+            return 0;
+          }),
+    );
+  }
+
+  /// Phân giải nguồn phát trực tiếp:
+  /// - `Local`: lấy link CDN + key trên máy -> stream/giải mã trực tiếp
+  /// - `HF+Local`: lấy link CDN + key từ HF /api/play_info -> stream/giải mã trên máy
+  /// - `HF`: HF tải & giải mã sẵn MP4 -> lưu cache offline trên máy rồi phát
   Future<HongguoFeedPreparedSource> _resolveEpisodeStreamSource(
     FeedDramaPageItem item, {
     bool bypassCache = false,
@@ -1786,8 +1892,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       }
     }
 
-    // 1. Kiểm tra cache hoàn chỉnh trên máy nếu có
-    if (!bypassCache) {
+    // 1. Kiểm tra cache offline hoàn chỉnh trên máy nếu có
+    if (!bypassCache || _resolverEngine == 'hf') {
       try {
         final cached = await VideoCacheManager.findCachedFile(
           url: '',
@@ -1808,10 +1914,26 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       } catch (_) {}
     }
 
-    // 2. ƯU TIÊN SỐ 1 TUYỆT ĐỐI: Phân giải trực tiếp từ ByteDance API (720p/1080p, giải mã FFmpeg native)
+    // 2a. Chế độ HF (Tải Offline): Server HF tải & giải mã sẵn file MP4 sạch về cache máy.
+    if (_resolverEngine == 'hf') {
+      final localPath = await _resolver.downloadFromHfToCache(
+        seriesId: item.detail.seriesId,
+        vid: item.vid,
+        episodeIndex: item.episodeIndex,
+      );
+      return HongguoFeedPreparedSource(
+        url: localPath,
+        vid: item.vid,
+        seriesId: item.detail.seriesId,
+        episodeIndex: item.episodeIndex,
+        isLocalFile: true,
+      );
+    }
+
+    // 2b. Chế độ Local hoặc HF+Local: phân giải link CDN + contentKey -> stream CENC trên máy.
     Object? resolveError;
     try {
-      final info = await HongguoLocalEngine.resolveVideoInfo(
+      final info = await _resolveVideoInfoByEngine(
         item.vid,
         preferredQuality: _preferredQuality,
         excludedRenditionKeys: _excludedRenditionKeys,
@@ -1853,12 +1975,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     } catch (e) {
       resolveError = e;
       debugPrint(
-        '[HongguoFeedScreen] resolveVideoInfo lỗi: $e -> Chuyển sang fallback web',
+        '[HongguoFeedScreen] resolveVideoInfo ($_resolverEngine) lỗi: $e',
       );
     }
 
-    // 3. DỰ PHÒNG HY HỮU (Fallback): Chỉ khi API gặp lỗi mới thử lấy link web công khai
-    if (item.episodeIndex == 1) {
+    // 3. Dự phòng web công khai cho tập 1 nếu đang ở chế độ Local
+    if (_resolverEngine == 'local' && item.episodeIndex == 1) {
       try {
         final publicUrl = await _resolver.getPublicWebPlayUrl(
           item.detail.seriesId,
@@ -1928,7 +2050,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     required bool warmStream,
     CancelToken? cancelToken,
   }) async {
-    if (!widget.enablePlayer ||
+    if (!_effectiveEnablePlayer ||
         !mounted ||
         nextIndex < 0 ||
         nextIndex >= _feedItems.length) {
@@ -2087,7 +2209,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     int index, {
     CancelToken? cancelToken,
   }) async {
-    if (!widget.enablePlayer ||
+    if (!_effectiveEnablePlayer ||
         !mounted ||
         index < 0 ||
         index >= _feedItems.length) {
@@ -3635,6 +3757,24 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                                     })
                                     .toList(growable: false),
                               ),
+                            ),
+
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 10),
+                              child: Divider(height: 1, color: Colors.white10),
+                            ),
+
+                            // 2b. Chế độ giải mã & phát (Local | HF+Local | HF + nút ? giải thích)
+                            HongguoResolverModeSelector(
+                              value: _resolverEngine,
+                              compactDark: true,
+                              title: 'Nguồn giải mã',
+                              onChanged: (mode) {
+                                unawaited(_onResolverEngineChanged(mode));
+                                if (sheetCtx.mounted) {
+                                  setSheetState(() {});
+                                }
+                              },
                             ),
 
                             const Padding(
@@ -6565,7 +6705,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
   /// Kích hoạt hàng đợi dịch trước các tập tiếp theo trong nền
   Future<void> _triggerPreTranslationQueue() async {
-    if (!widget.enablePlayer ||
+    if (!_effectiveEnablePlayer ||
         !_isAutoNextEpisode ||
         _isPreTranslating ||
         !mounted) {
@@ -6687,7 +6827,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   }) async {
     bool shouldContinue() =>
         mounted &&
-        widget.enablePlayer &&
+        _effectiveEnablePlayer &&
         _isAutoNextEpisode &&
         runToken == _preTranslateToken;
 
@@ -6988,6 +7128,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               episodeIndex: item.episodeIndex,
               seriesTitle: item.detail.title,
             );
+      _scheduleAutoDeleteWatchedEpisodes(item);
 
       if (!updated) {
         final memDoc = _episodeDocuments[docKey];
@@ -7334,7 +7475,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   /// - Chạy CapCut STT -> Gemini/Groq/CapCut dịch song ngữ
   /// - Tạo TTS nếu người dùng chọn Lồng tiếng
   /// - Lưu vào Lịch sử với tag `isOnlineStream: true` (chỉ lưu khi người dùng bấm dịch)
-  Future<void> _translateCurrentEpisode({required bool enableTts}) async {
+  Future<void> _translateCurrentEpisode({
+    required bool enableTts,
+    bool forceEnableSubtitles = false,
+  }) async {
     if (_currentIndex < 0 || _currentIndex >= _feedItems.length) return;
     final item = _feedItems[_currentIndex];
     final epIdx = item.episodeIndex;
@@ -7347,7 +7491,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       if (enableTts) {
         await _ensureTtsAndPlay(doc, item);
       } else {
-        final nextShow = !_showSubtitles;
+        final nextShow = forceEnableSubtitles ? true : !_showSubtitles;
         setState(() {
           _showSubtitles = nextShow;
         });
@@ -7415,74 +7559,107 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       _isTranslatingCurrent = true;
       _translatingWithTts = enableTts;
       _translationProgress = 0.05;
-      _translationStatus = 'Đang phân giải luồng 360p...';
+      _translationStatus = _resolverEngine == 'hf'
+          ? 'Đang chuẩn bị file MP4 từ HF...'
+          : 'Đang phân giải luồng 360p...';
     });
 
     File? tempMp4;
     File? tempAudio;
+    bool deleteTempMp4AfterExtract = true;
+    HongguoVideoInfo? videoInfo;
 
     try {
-      // Bước A: Lấy URL luồng 360p
-      final videoInfo = await HongguoLocalEngine.resolveVideoInfo(
-        item.vid,
-        preferLowest: true,
-      );
-      final streamUrl = videoInfo.realMainUrl;
-      if (streamUrl.isEmpty) {
-        throw StateError('Không thể lấy URL luồng 360p');
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _translationProgress = 0.10;
-        _translationStatus = 'Đang tải nhanh 1.28MB...';
-      });
-
-      // Bước B: Tải 1.28MB vào file tạm
       final tempDir = await getTemporaryDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      tempMp4 = File(
-        '${tempDir.path}/feed_360p_${seriesId}_${epIdx}_$timestamp.mp4',
-      );
       tempAudio = File(
         '${tempDir.path}/feed_audio_${seriesId}_${epIdx}_$timestamp.m4a',
       );
 
-      if (videoInfo.isDrmProtected) {
-        final keyBytes = Uint8List.fromList(
-          hex.decode(videoInfo.contentKeyHex),
+      if (_resolverEngine == 'hf') {
+        deleteTempMp4AfterExtract = false;
+        final cached = await VideoCacheManager.findCachedFile(
+          url: '',
+          seriesId: seriesId,
+          episodeIndex: epIdx,
         );
-        final remote = HongguoRemoteVideo(url: streamUrl, contentKey: keyBytes);
-        try {
-          await remote.streamDecryptedToFile(
-            tempMp4,
-            onProgress: (p) {
+        if (cached != null &&
+            cached.existsSync() &&
+            cached.lengthSync() > 1024 * 50) {
+          tempMp4 = cached;
+        } else {
+          final downloadedPath = await _resolver.downloadFromHfToCache(
+            seriesId: seriesId,
+            vid: item.vid,
+            episodeIndex: epIdx,
+            onProgress: (p, msg) {
               if (!mounted) return;
               setState(() {
-                _translationProgress = (0.10 + p * 0.15).clamp(0.10, 0.25);
-                _translationStatus =
-                    'Đang tải & giải mã stream: ${(p * 100).toInt()}%';
+                _translationProgress = (0.05 + p * 0.20).clamp(0.05, 0.25);
+                _translationStatus = msg;
               });
             },
           );
-        } finally {
-          remote.close();
+          tempMp4 = File(downloadedPath);
         }
       } else {
-        final headers = NetworkHeaderHelper.getHeadersForUrl(streamUrl);
-        await MultiThreadDownloader.downloadFile(
-          url: streamUrl,
-          outputFile: tempMp4,
-          headers: headers,
-          concurrency: 4,
-          progressCallback: (p, msg) {
-            if (!mounted) return;
-            setState(() {
-              _translationProgress = (0.10 + p * 0.15).clamp(0.10, 0.25);
-              _translationStatus = 'Đang tải luồng: ${(p * 100).toInt()}%';
-            });
-          },
+        // Bước A: Lấy URL luồng 360p theo đúng chế độ Local / HF+Local
+        videoInfo = await _resolveVideoInfoByEngine(
+          item.vid,
+          preferLowest: true,
         );
+        final streamUrl = videoInfo.realMainUrl;
+        if (streamUrl.isEmpty) {
+          throw StateError('Không thể lấy URL luồng 360p');
+        }
+
+        if (!mounted) return;
+        setState(() {
+          _translationProgress = 0.10;
+          _translationStatus = 'Đang tải nhanh 1.28MB...';
+        });
+
+        // Bước B: Tải 1.28MB vào file tạm
+        tempMp4 = File(
+          '${tempDir.path}/feed_360p_${seriesId}_${epIdx}_$timestamp.mp4',
+        );
+
+        if (videoInfo.isDrmProtected) {
+          final keyBytes = Uint8List.fromList(
+            hex.decode(videoInfo.contentKeyHex),
+          );
+          final remote = HongguoRemoteVideo(url: streamUrl, contentKey: keyBytes);
+          try {
+            await remote.streamDecryptedToFile(
+              tempMp4,
+              onProgress: (p) {
+                if (!mounted) return;
+                setState(() {
+                  _translationProgress = (0.10 + p * 0.15).clamp(0.10, 0.25);
+                  _translationStatus =
+                      'Đang tải & giải mã stream: ${(p * 100).toInt()}%';
+                });
+              },
+            );
+          } finally {
+            remote.close();
+          }
+        } else {
+          final headers = NetworkHeaderHelper.getHeadersForUrl(streamUrl);
+          await MultiThreadDownloader.downloadFile(
+            url: streamUrl,
+            outputFile: tempMp4,
+            headers: headers,
+            concurrency: 4,
+            progressCallback: (p, msg) {
+              if (!mounted) return;
+              setState(() {
+                _translationProgress = (0.10 + p * 0.15).clamp(0.10, 0.25);
+                _translationStatus = 'Đang tải luồng: ${(p * 100).toInt()}%';
+              });
+            },
+          );
+        }
       }
 
       if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) {
@@ -7501,10 +7678,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         outputPath: tempAudio.path,
       );
 
-      // XÓA NGAY FILE MP4 SAU KHI BÓC TÁCH ÂM THANH!
-      // File chỉ tồn tại trên Flash ~0.1s rồi xóa ngay lập tức, 0% hại bộ nhớ
+      // Chỉ xóa file MP4 tạm (giữ nguyên file cache offline nếu tải từ HF)
       try {
-        if (tempMp4.existsSync()) {
+        if (deleteTempMp4AfterExtract && tempMp4.existsSync()) {
           await tempMp4.delete();
           tempMp4 = null;
         }
@@ -7696,9 +7872,13 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         );
       }
     } finally {
-      // Đảm bảo dọn dẹp file tạm nếu có lỗi
+      // Đảm bảo dọn dẹp file tạm nếu có lỗi (không xóa file cache offline HF)
       try {
-        if (tempMp4 != null && tempMp4.existsSync()) await tempMp4.delete();
+        if (deleteTempMp4AfterExtract &&
+            tempMp4 != null &&
+            tempMp4.existsSync()) {
+          await tempMp4.delete();
+        }
         if (tempAudio != null && tempAudio.existsSync()) {
           await tempAudio.delete();
         }

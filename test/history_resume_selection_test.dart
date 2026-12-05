@@ -9,6 +9,7 @@ import 'package:ksub/data/repository/watch_later_repository.dart';
 import 'package:ksub/domain/media/hongguo_prefetch_manager.dart';
 import 'package:ksub/domain/media/hongguo_resolver.dart';
 import 'package:ksub/ui/history/history_screen.dart';
+import 'package:ksub/ui/hongguo/feed/hongguo_feed_screen.dart';
 import 'package:ksub/ui/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -153,6 +154,22 @@ void main() {
       );
       expect(emptyGroup.latestWatchedEpisodeOrNull, isNull);
 
+      HongguoFeedScreen.testOverrideEnablePlayer = false;
+      addTearDown(() => HongguoFeedScreen.testOverrideEnablePlayer = null);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+            (call) async => null,
+          );
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+              null,
+            );
+      });
+
       final tempDir = Directory.systemTemp.createTempSync('watch_later_tap_test_');
       addTearDown(() {
         if (tempDir.existsSync()) {
@@ -210,12 +227,15 @@ void main() {
       expect(watchNowButton, findsOneWidget);
 
       await tester.tap(watchNowButton);
-      await tester.pumpAndSettle();
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 200));
+      }
 
       expect(tester.takeException(), isNull);
-      expect(find.text('CHỌN CHẾ ĐỘ XEM TIẾP'), findsOneWidget);
-      expect(find.text('Lướt Shorts Online'), findsOneWidget);
-      expect(find.text('Trình phát đầy đủ (Player)'), findsOneWidget);
+      expect(find.text('CHỌN CHẾ ĐỘ XEM TIẾP'), findsNothing);
+      expect(find.text('Lướt Shorts Online'), findsNothing);
+      expect(find.text('Trình phát đầy đủ (Player)'), findsNothing);
+      expect(find.byType(HongguoFeedScreen), findsOneWidget);
     },
   );
 }

@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../data/model/subtitle_document.dart';
 import '../../data/model/watch_later_item.dart';
 import '../../data/repository/settings_repository.dart';
 import '../../data/repository/watch_later_repository.dart';
@@ -14,8 +13,6 @@ import '../../domain/media/hongguo/hongguo_discovery_service.dart';
 import '../../domain/media/hongguo/hongguo_similar_engine.dart';
 import '../../domain/media/hongguo_resolver.dart';
 import '../../domain/media/network_header_helper.dart';
-import '../../domain/media/video_cache_manager.dart';
-import '../../player/global_player_manager.dart';
 import '../theme/app_theme.dart';
 import 'feed/hongguo_feed_screen.dart';
 import 'hongguo_account_sheet.dart';
@@ -2970,6 +2967,17 @@ class _DramaCard extends StatelessWidget {
 }
 
 // ===== BOTTOM SHEET CHỌN TẬP PHIM (TỐI ƯU CẢ IOS VÀ ANDROID, SAFE AREA, CHUNK RANGE) =====
+@visibleForTesting
+Widget buildHongguoEpisodeSelectorSheetForTesting({
+  required HongguoDramaDetail detail,
+  required HongguoResolver resolver,
+  bool isTranslationEnabled = false,
+}) => _EpisodeSelectorSheet(
+  detail: detail,
+  resolver: resolver,
+  isTranslationEnabled: isTranslationEnabled,
+);
+
 class _EpisodeSelectorSheet extends StatefulWidget {
   final HongguoDramaDetail detail;
   final HongguoResolver resolver;
@@ -2994,8 +3002,6 @@ class _EpisodeSelectorSheet extends StatefulWidget {
 
 class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
   int _selectedEpisodeIndex = 1;
-  bool _isLoadingPlayUrl = false;
-  bool _loadingTts = false;
   String _statusMessage = '';
   int _selectedRangeChunk = 0; // Phân đoạn mỗi 30 tập: 0 (1-30), 1 (31-60), ...
   final ScrollController _titleScrollController = ScrollController();
@@ -3655,14 +3661,19 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'Chọn tập (Đang chọn: Tập $_selectedEpisodeIndex)',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                            color: palette.textPrimary,
+                        Flexible(
+                          child: Text(
+                            'Chọn tập (Đang chọn: Tập $_selectedEpisodeIndex)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              color: palette.textPrimary,
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
@@ -3748,15 +3759,18 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
                         return InkWell(
                           onTap: () {
                             HapticFeedback.lightImpact();
-                            if (isSelected && !_isLoadingPlayUrl) {
-                              _playEpisode(context, enableTts: false);
+                            if (isSelected) {
+                              _openSelectedEpisodeInFeed(
+                                context,
+                                initialAction: HongguoFeedInitialAction.vietsub,
+                              );
                               return;
                             }
                             setState(() {
                               _selectedEpisodeIndex = epIndex;
                               if (!isAccessible) {
                                 _statusMessage =
-                                    '⚡ Tập $epIndex là tập VIP: Tự động giải mã DRM trên máy khi phát.';
+                                    '⚡ Tập $epIndex là tập VIP: tự giải mã khi phát trên Feed.';
                               } else {
                                 _statusMessage = '';
                               }
@@ -3846,48 +3860,9 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
                   ),
                   child: Row(
                     children: [
-                      Container(
-                        margin: const EdgeInsets.only(right: 8),
-                        decoration: BoxDecoration(
-                          color: secondary.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: secondary.withValues(alpha: 0.4),
-                          ),
-                        ),
-                        child: IconButton(
-                          icon: Icon(
-                            Icons.swipe_vertical_rounded,
-                            color: secondary,
-                          ),
-                          tooltip: 'Lướt xem thử dạng Shorts',
-                          onPressed: () {
-                            Navigator.pop(context);
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (ctx) => HongguoFeedScreen(
-                                  initialDrama: widget.detail,
-                                  initialEpisodeIndex: _selectedEpisodeIndex,
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-
                       Expanded(
                         child: OutlinedButton.icon(
-                          icon: (_isLoadingPlayUrl && !_loadingTts)
-                              ? SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: palette.textPrimary,
-                                  ),
-                                )
-                              : const Icon(Icons.subtitles_rounded, size: 18),
+                          icon: const Icon(Icons.subtitles_rounded, size: 18),
                           label: Text(
                             'Vietsub Tập $_selectedEpisodeIndex',
                             maxLines: 1,
@@ -3901,28 +3876,19 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
                               borderRadius: BorderRadius.circular(12),
                             ),
                           ),
-                          onPressed: _isLoadingPlayUrl
-                              ? null
-                              : () => _playEpisode(context, enableTts: false),
+                          onPressed: () => _openSelectedEpisodeInFeed(
+                            context,
+                            initialAction: HongguoFeedInitialAction.vietsub,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 10),
-
                       Expanded(
                         child: ElevatedButton.icon(
-                          icon: (_isLoadingPlayUrl && _loadingTts)
-                              ? SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: onAccent,
-                                  ),
-                                )
-                              : const Icon(
-                                  Icons.record_voice_over_rounded,
-                                  size: 18,
-                                ),
+                          icon: const Icon(
+                            Icons.record_voice_over_rounded,
+                            size: 18,
+                          ),
                           label: Text(
                             'Lồng Tiếng Tập $_selectedEpisodeIndex',
                             maxLines: 1,
@@ -3937,9 +3903,10 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
                             ),
                             elevation: 0,
                           ),
-                          onPressed: _isLoadingPlayUrl
-                              ? null
-                              : () => _playEpisode(context, enableTts: true),
+                          onPressed: () => _openSelectedEpisodeInFeed(
+                            context,
+                            initialAction: HongguoFeedInitialAction.dubbing,
+                          ),
                         ),
                       ),
                     ],
@@ -3953,113 +3920,21 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
     );
   }
 
-  Future<String?> _resolveCurrentEpisodeUrl() async {
-    setState(() {
-      _isLoadingPlayUrl = true;
-      _statusMessage = 'Đang lấy đường dẫn video tập $_selectedEpisodeIndex...';
-    });
-
-    try {
-      final detail = widget.detail;
-      var vid = '';
-      if (detail.episodes.isNotEmpty &&
-          _selectedEpisodeIndex <= detail.episodes.length) {
-        vid = detail.episodes[_selectedEpisodeIndex - 1].vid;
-      }
-      final playUrl = await widget.resolver.getEpisodePlayUrl(
-        detail.seriesId,
-        vid.isNotEmpty ? vid : detail.seriesId,
-        episodeIndex: _selectedEpisodeIndex,
-        onProgress: (p, msg) {
-          if (mounted) {
-            setState(() {
-              _statusMessage = msg;
-            });
-          }
-        },
-      );
-      if (mounted) {
-        setState(() {
-          _isLoadingPlayUrl = false;
-          _statusMessage = '';
-        });
-      }
-      return playUrl;
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isLoadingPlayUrl = false;
-          _statusMessage = 'Lỗi lấy video: $e';
-        });
-      }
-      return null;
-    }
-  }
-
-  Future<void> _playEpisode(BuildContext ctx, {required bool enableTts}) async {
+  void _openSelectedEpisodeInFeed(
+    BuildContext ctx, {
+    required HongguoFeedInitialAction initialAction,
+  }) {
     HapticFeedback.lightImpact();
-    setState(() {
-      _loadingTts = enableTts;
-    });
-    final playUrl = await _resolveCurrentEpisodeUrl();
-    if (!mounted) return;
-    if (playUrl == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              const Icon(
-                Icons.error_outline_rounded,
-                color: Colors.white,
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  _statusMessage.isNotEmpty
-                      ? _statusMessage
-                      : 'Không thể lấy liên kết video tập $_selectedEpisodeIndex',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-          backgroundColor: Colors.redAccent.shade700,
-          duration: const Duration(seconds: 4),
+    Navigator.pop(ctx);
+    Navigator.push(
+      ctx,
+      MaterialPageRoute(
+        builder: (_) => HongguoFeedScreen(
+          initialDrama: widget.detail,
+          initialEpisodeIndex: _selectedEpisodeIndex,
+          initialTranslationAction: initialAction,
         ),
-      );
-      return;
-    }
-
-    var effectivePath = playUrl;
-    final cached = await VideoCacheManager.findCachedFile(
-      url: playUrl,
-      seriesId: widget.detail.seriesId,
-      episodeIndex: _selectedEpisodeIndex,
-    );
-    if (cached != null) {
-      effectivePath = cached.path;
-    }
-    if (!mounted) return;
-
-    final dramaTitle = widget.isTranslationEnabled
-        ? (OfflineMlKitTranslator.getCachedTitle(widget.detail.title) ??
-              widget.detail.title)
-        : widget.detail.title;
-
-    // Tự động đóng bảng chọn tập phim để người dùng xem video ngay lập tức
-    if (Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
-    }
-
-    GlobalPlayerManager.instance.openPlayer(
-      videoPath: effectivePath,
-      title: '$dramaTitle - Tập $_selectedEpisodeIndex',
-      document: SubtitleDocument(),
-      dramaDetail: widget.detail,
-      currentEpisodeIndex: _selectedEpisodeIndex,
-      initialTtsEnabled: enableTts,
+      ),
     );
   }
 }

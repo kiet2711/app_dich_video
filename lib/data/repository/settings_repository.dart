@@ -465,13 +465,26 @@ class SettingsRepository {
   set hongguoTranslationMode(String v) =>
       prefs.setString('hongguo_translation_mode', v);
 
-  /// Engine lấy và giải mã video Hồng Quả: 'local' hoặc 'hf'.
-  /// Hệ thống ưu tiên engine được chọn và tự động fallback sang engine còn lại nếu gặp lỗi.
-  String get hongguoVideoResolverEngine =>
-      prefs.getString('hongguo_video_resolver_engine') ?? 'local';
+  static const List<String> validHongguoResolverEngines = <String>[
+    'local',
+    'hf_local',
+    'hf',
+  ];
+
+  static String normalizeHongguoResolverEngine(String? raw) {
+    final normalized = raw?.trim().toLowerCase() ?? '';
+    return validHongguoResolverEngines.contains(normalized)
+        ? normalized
+        : 'local';
+  }
+
+  /// Engine lấy và giải mã video Hồng Quả: 'local', 'hf_local' hoặc 'hf'.
+  String get hongguoVideoResolverEngine => normalizeHongguoResolverEngine(
+    prefs.getString('hongguo_video_resolver_engine'),
+  );
   set hongguoVideoResolverEngine(String v) => prefs.setString(
     'hongguo_video_resolver_engine',
-    v == 'hf' ? 'hf' : 'local',
+    normalizeHongguoResolverEngine(v),
   );
 
   /// Chất lượng ưu tiên cho video Hongguo: '1080', '720', '480', '360', 'auto'.
