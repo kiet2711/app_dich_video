@@ -1809,6 +1809,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     }
 
     // 2. ƯU TIÊN SỐ 1 TUYỆT ĐỐI: Phân giải trực tiếp từ ByteDance API (720p/1080p, giải mã FFmpeg native)
+    Object? resolveError;
     try {
       final info = await HongguoLocalEngine.resolveVideoInfo(
         item.vid,
@@ -1850,6 +1851,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         );
       }
     } catch (e) {
+      resolveError = e;
       debugPrint(
         '[HongguoFeedScreen] resolveVideoInfo lỗi: $e -> Chuyển sang fallback web',
       );
@@ -1874,7 +1876,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       } catch (_) {}
     }
 
-    throw StateError('Không thể lấy link phát cho video ${item.vid}');
+    throw StateError(
+      'Không thể lấy link phát cho video ${item.vid}'
+      '${resolveError != null ? ' ($resolveError)' : ''}',
+    );
   }
 
   Future<String> _toCachedFeedStreamUrl(

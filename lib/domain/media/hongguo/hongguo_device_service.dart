@@ -131,7 +131,7 @@ class HongguoDeviceService {
   HongguoDeviceService._();
   static final HongguoDeviceService instance = HongguoDeviceService._();
 
-  static const String _prefKey = 'hongguo_device_registered_info_v5';
+  static const String _prefKey = 'hongguo_device_registered_info_v5_74532';
   static const String registerHost = 'https://log5-applog-lf.fqnovel.com';
   static const String registerPath = '/service/2/device_register/';
   static const String registerQuery =
@@ -231,18 +231,26 @@ class HongguoDeviceService {
       return (v != null && v.isNotEmpty) ? v : fallback;
     }
 
+    final verCode = int.tryParse(val('version_code', '73932')) ?? 73932;
+    final updateVerCode =
+        int.tryParse(val('update_version_code', verCode.toString())) ?? verCode;
+    final manifestVerCode =
+        int.tryParse(val('manifest_version_code', verCode.toString())) ??
+            verCode;
+    final verName = val('version_name', '7.3.9.32');
+
     final jsonPayload = <String, dynamic>{
       'magic_tag': 'ss_app_log',
       'header': <String, dynamic>{
         'display_name': '红果免费短剧',
-        'update_version_code': 73932,
-        'manifest_version_code': 73932,
-        'app_version_minor': '7.3.9.32',
+        'update_version_code': updateVerCode,
+        'manifest_version_code': manifestVerCode,
+        'app_version_minor': verName,
         'aid': 8662,
         'channel': val('channel', '69310258a'),
         'package': 'com.phoenix.read',
-        'app_version': '7.3.9.32',
-        'version_code': 73932,
+        'app_version': verName,
+        'version_code': verCode,
         'sdk_version': '3.7.0-rc.34-fanqie-xiaoshuo',
         'sdk_target_version': 29,
         'git_hash': '3a88f4e',
@@ -488,8 +496,15 @@ class HongguoDeviceService {
   Future<HongguoDeviceInfo?> _registerWithServer() async {
     final cdid = _uuid.v4();
     final openudid = _generateOpenUdid();
-    final body = buildRegisterPayload(cdid: cdid, openudid: openudid);
-    final headers = buildRegisterHeaders(body);
+    final body = buildRegisterPayload(
+      cdid: cdid,
+      openudid: openudid,
+      overrides: HongguoV5Constants.v5CurrentAppQueryDefaults,
+    );
+    final headers = buildRegisterHeaders(
+      body,
+      userAgent: HongguoV5Constants.currentAppRegisterUa,
+    );
 
     try {
       final response = await _dio.post<String>(

@@ -560,19 +560,16 @@ class HongguoLocalEngine {
     final videoTabModel = await _tryV5VideoTabHosts(videoId, device);
     if (videoTabModel != null) return videoTabModel;
 
-    // 1c. Legacy v5 (`/novel/player/multi_video_model/player/v1`).
+    // 1c. Fallback v5 `/novel/player/multi_video_model/player/v1` với hồ sơ 7.4.5.32 + playerUaV5 (`tt-ok`).
     return _postV5Hosts(
       videoId,
       device,
       path: v5PlayerPath,
-      hosts: const <String>[
-        'api5-normal-hl.fqnovel.com',
-        'reading.snssdk.com',
-        'api5-normal-sinfonlineb.fqnovel.com',
-      ],
-      deviceLevel: 1,
+      hosts: _v5Hosts,
+      deviceLevel: 4,
       drScene: 'player',
-      currentApp: false,
+      currentApp: true,
+      userAgentOverride: HongguoV5Constants.playerUaV5,
     );
   }
 
@@ -608,6 +605,7 @@ class HongguoLocalEngine {
     required int deviceLevel,
     required String drScene,
     required bool currentApp,
+    String? userAgentOverride,
   }) async {
     final payload = <String, dynamic>{
       'biz_param': <String, dynamic>{
@@ -642,6 +640,7 @@ class HongguoLocalEngine {
           device: device,
           bodyBytes: gzBytes,
           currentApp: currentApp,
+          userAgentOverride: userAgentOverride,
         );
         final res = await _dio.post<dynamic>(
           signed.url,

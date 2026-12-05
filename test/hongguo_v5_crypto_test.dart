@@ -244,7 +244,15 @@ void main() {
       expect(postUri.queryParameters['version_code'], '74532');
       expect(postUri.queryParameters['device_type'], '25053RT47C');
       expect(postReq.headers['User-Agent'], HongguoV5Constants.currentAppUa);
+      expect(postReq.headers['User-Agent'], contains('tt-ok/'));
+      expect(postReq.headers['User-Agent'], isNot(startsWith('okhttp/')));
       expect(postReq.headers.containsKey('x-ss-stub'), isTrue);
+
+      final regUa =
+          HongguoDeviceService.buildRegisterHeaders(Uint8List(4),
+              userAgent: HongguoV5Constants.currentAppRegisterUa)['User-Agent'];
+      expect(regUa, contains('com.phoenix.read/74532'));
+      expect(regUa, contains('25053RT47C'));
 
       final getReq = HongguoV5Signer.signPlaybackV5(
         baseUrl: 'https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/',

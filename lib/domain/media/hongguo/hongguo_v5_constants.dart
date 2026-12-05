@@ -88,7 +88,10 @@ class HongguoV5Constants {
       'com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)';
   static const String playerUaV5 =
       'com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)';
-  static const String currentAppUa = 'okhttp/4.12.0';
+  static const String currentAppUa =
+      'com.phoenix.read/74532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3;tt-ok/3.12.13.20)';
+  static const String currentAppRegisterUa =
+      'com.phoenix.read/74532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)';
 
   /// Tham số query chuẩn cho mobile v5 playback (`/novel/player/multi_video_model/player/v1`).
   static const Map<String, String> v5PlaybackQueryDefaults = <String, String>{

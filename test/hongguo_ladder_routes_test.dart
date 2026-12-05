@@ -568,6 +568,72 @@ void main() {
       expect(info.realMainUrl, 'https://cdn.example.com/tab_1080.mp4');
       expect(info.durationMs, 85020);
     });
+
+    test('falls back from empty preload/v1 and video_tab to 7.4.5.32 player/v1 with playerUaV5', () async {
+      final devDio = Dio();
+      devDio.httpClientAdapter = _FakeAdapter((options) async {
+        expect(options.headers['User-Agent'], contains('74532'));
+        return ResponseBody.fromString(
+          jsonEncode(<String, dynamic>{
+            'device_id_str': '7491111111111111111',
+            'install_id_str': '7492222222222222222',
+          }),
+          200,
+        );
+      });
+      HongguoDeviceService.instance.setDioForTesting(devDio);
+
+      var sawPreload = false;
+      var sawPlayerV5 = false;
+      final apiDio = Dio();
+      apiDio.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.uri.path.contains('/preload/v1')) {
+          sawPreload = true;
+          expect(options.headers['User-Agent'], contains('tt-ok/'));
+          expect(options.headers['User-Agent'], isNot(startsWith('okhttp/')));
+          return ResponseBody.fromString('', 200);
+        }
+        if (options.uri.path.contains('/video_tab/')) {
+          return ResponseBody.fromString('', 200);
+        }
+        if (options.uri.path.contains('/player/v1')) {
+          sawPlayerV5 = true;
+          expect(options.uri.queryParameters['version_code'], '74532');
+          expect(options.uri.queryParameters['device_type'], '25053RT47C');
+          expect(options.headers['User-Agent'], contains('tt-ok/'));
+          return ResponseBody.fromString(
+            jsonEncode(<String, dynamic>{
+              'code': 0,
+              'data': <String, dynamic>{
+                '7703596571618708504': <String, dynamic>{
+                  'video_model': <String, dynamic>{
+                    'video_duration': 60.117,
+                    'video_list': <Map<String, dynamic>>[
+                      <String, dynamic>{
+                        'definition': '1080p',
+                        'codec_type': 'bytevc1',
+                        'main_url': base64Encode(
+                          utf8.encode('https://cdn.example.com/player_1080.mp4'),
+                        ),
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return ResponseBody.fromString('', 200);
+      });
+      HongguoLocalEngine.setDioForTesting(apiDio);
+
+      final info = await HongguoLocalEngine.resolveVideoInfo('7703596571618708504');
+      expect(sawPreload, isTrue);
+      expect(sawPlayerV5, isTrue);
+      expect(info.realMainUrl, 'https://cdn.example.com/player_1080.mp4');
+      expect(info.durationMs, 60117);
+    });
   });
 }
 
